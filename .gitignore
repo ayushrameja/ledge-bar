@@ -1,0 +1,8 @@
+bin/
+obj/
+out/
+shots/
+.local/
+.vs/
+ledge.settings.json*
+ledge.log

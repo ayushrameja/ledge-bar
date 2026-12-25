@@ -1,0 +1,25 @@
+using System.Reflection; using System.Windows.Media.Imaging; using System.Windows.Threading; using Ledge; using System.Windows.Shapes;
+// Draws every state to a picture without putting any window on screen.
+static class Shots {
+ const BindingFlags F = BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+ static void Wait(int ms){var f=new DispatcherFrame();var t=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};t.Tick+=(_,_)=>{t.Stop();f.Continue=false;};t.Start();Dispatcher.PushFrame(f);}
+ public static void Run(string dir) {
+  SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher)); var set=new Settings{Top=true}; set.Pins.AddRange(["Microsoft.Windows.Explorer"]); Theme.Apply("Wallpaper",false); AppIndex.Load(); Search.Warm(set); Thread.Sleep(2500);
+  var bar=new Bar(set); object G(string n)=>typeof(Bar).GetField(n,F)!.GetValue(bar)!; void S(string n,object? v)=>typeof(Bar).GetField(n,F)!.SetValue(bar,v); void C(string n,params object[] a)=>typeof(Bar).GetMethod(n,F)!.Invoke(bar,a);
+  var strip=(Window)G("strip"); var swell=(SwellWindow)G("swell"); var side=(SwellWindow)G("side"); var root=(Panel)G("root"); var media=(Media)G("media"); var video=(Renders)G("video"); var stats=(Stats)G("stats"); var codes=(LoginCodes)G("codes");
+  stats.UseGpu(); stats.Poll(); void Layout(){ bool isl=set.Shape==BarShape.Islands; root.Background=isl?null:Theme.Bar; var m=isl?new Thickness(10,set.Top?8:0,10,set.Top?0:8):new Thickness(0); foreach(var n in new[]{"left","rightBox"}){var b=(Border)G(n);b.Margin=m;b.Background=isl?Theme.Bar:null;b.CornerRadius=new(isl?16:0);b.Padding=new(isl?6:10,0,isl?6:10,0);} ((Border)G("edge")).VerticalAlignment=set.Top?VerticalAlignment.Bottom:VerticalAlignment.Top; ((Border)G("edge")).Visibility=isl?Visibility.Collapsed:Visibility.Visible; swell.Place(set); side.Place(set); S("appsKey",""); S("restKey",""); C("BuildRight"); C("BuildApps"); C("Refresh"); }
+  void Snap(string name,int h=520){ Wait(480); double W=2560,tot=set.Height+(set.Shape==BarShape.Islands?8:0); var dv=new DrawingVisual(); using(var d=dv.RenderOpen()){ d.DrawRectangle(new LinearGradientBrush(Color.FromRgb(120,160,200),Color.FromRgb(214,205,190),90),null,new(0,0,W,h));
+    void Put(FrameworkElement e,double x,double y,double w,double hh){ e.Measure(new(w,hh)); e.Arrange(new(0,0,w,hh)); e.UpdateLayout(); var r=new RenderTargetBitmap((int)w,(int)hh,96,96,PixelFormats.Pbgra32); r.Render(e); d.DrawImage(r,new(x,y,w,hh)); }
+    Put(root,0,set.Top?0:h-tot,W,tot); if((bool)G("sideOpen")) Put((FrameworkElement)side.Content,W-side.Width+6,set.Top?(set.Shape==BarShape.Islands?tot:0):h-side.Height-(set.Shape==BarShape.Islands?tot:0),side.Width,side.Height); Put((FrameworkElement)swell.Content,(W-swell.Width)/2,set.Top?0:h-swell.Height,swell.Width,swell.Height); }
+   var o=new RenderTargetBitmap((int)W,h,96,96,PixelFormats.Pbgra32); o.Render(dv); var enc=new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(o)); using var fs=File.Create(System.IO.Path.Combine(dir,name+".png")); enc.Save(fs); Console.WriteLine(name); }
+  void Tryit(string n,Action a){ try{a();}catch(Exception e){Console.WriteLine("FAIL "+n+": "+(e.InnerException??e));} }
+  Layout(); Tryit("clock",()=>Snap("a-clock",110)); Tryit("month",()=>{bar.Open("clock");Snap("b-month");bar.Close();});
+  Tryit("search",()=>{bar.Open("search");((TextBox)G("box")).Text="set";Snap("c-search");((TextBox)G("box")).Text="18% of 240";Snap("d-sum");bar.Close();});
+  media.Has=media.Playing=true;media.Title="A very long song title that keeps on going";media.Artist="Someone";media.Len=TimeSpan.FromSeconds(224);media.Pos=TimeSpan.FromSeconds(92); set.Shape=BarShape.Islands; Layout(); Tryit("music",()=>{Snap("e-song",110);bar.Open("music");Snap("f-song");bar.Close();});
+  Tryit("side",()=>{typeof(Bar).GetMethod("OpenSide")!.Invoke(bar,null);Wait(1200);Snap("g-side");bar.Close();});
+  set.Shape=BarShape.Swell;set.Top=false;Theme.Apply("Dusk",false);video.Running=true;video.Waiting=2;typeof(Renders).GetField("start",F)!.SetValue(video,DateTime.Now.AddMinutes(-6));typeof(Renders).GetField("typical",F)!.SetValue(video,600.0);Layout();Tryit("render",()=>{Snap("h-render",110);bar.Open("render");Snap("i-render");bar.Close();});
+  Tryit("side2",()=>{bar.OpenSide();Wait(1200);Snap("j-side");bar.Close();});
+  video.Running=false;set.LoginCodes=true;codes.Code="482 913";codes.At=DateTime.Now;Theme.Apply("Salt",false);set.Shape=BarShape.Flat;Layout();Tryit("code",()=>Snap("k-code",110));
+  Tryit("settings",()=>{var w=new SettingsWindow(set,bar,()=>{});var e=(FrameworkElement)w.Content;w.Content=null;var g=new Border{Background=Theme.Bar,Child=e};g.Measure(new(620,1080));g.Arrange(new(0,0,620,1080));g.UpdateLayout();var r=new RenderTargetBitmap(620,1080,96,96,PixelFormats.Pbgra32);r.Render(g);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(r));using var fs=File.Create(System.IO.Path.Combine(dir,"l-settings.png"));enc.Save(fs);Console.WriteLine("settings");});
+  Console.WriteLine("files list: "+Search.Files("render").Count); Environment.Exit(0);
+ } }

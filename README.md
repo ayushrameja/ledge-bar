@@ -1,0 +1,80 @@
+# Ledge
+
+A light, single-bar replacement for the Windows 11 taskbar. The middle of the bar grows when something is happening: a song, a timer, a search, a render.
+
+![Calendar and timers growing out of the bar](docs/b-month.png)
+
+> **Early version.** It has been tested on one PC with one monitor. "Ledge" is a working name.
+
+## What it does
+
+- **One bar, top or bottom**, in three shapes: Swell, Islands and Flat.
+- **Search** with the Windows key: apps, files, settings pages, sums (`18% of 240`) and timers (`timer 10 min`).
+- **Alt+Tab** with live previews. Type to filter.
+- **Now playing**, with cover art and controls.
+- **Tray icons** from your other apps, in their own panel.
+- **Quick controls** for Wi-Fi, Bluetooth, volume and monitor brightness.
+- **Memory and graphics readings** on NVIDIA, AMD and Intel, read from Windows itself.
+- **Colours from your wallpaper**, or one of three palettes.
+- **Gets out of the way** in full-screen games and videos, and removes its keyboard shortcuts while hidden.
+
+![A song in the Islands shape](docs/f-song.png)
+
+## How light is it?
+
+| | First version | Now |
+|---|---|---|
+| Private memory, main app | 155 MB | 56 MB |
+| Private memory, safety helper | 8 MB | 8 MB |
+| Processor, sitting idle | 3.9% of one core | 0.9% of one core |
+
+These are single short samples (12 seconds before, 20 seconds after) on one Windows 11 desktop at 2560x1440. They show progress between versions. They are not a comparison with other apps, which have not been measured here.
+
+What made the difference: drawing without the graphics driver, keeping the file list as one compact block, reading graphics figures from Windows instead of a driver library, and rebuilding the app list when Windows reports a change instead of every second.
+
+## Safety
+
+- Nothing is injected into Explorer or any other program, and no system file is changed.
+- A small helper process brings the Windows taskbar back if Ledge stops unexpectedly.
+- If the taskbar ever stays hidden, run `Ledge.exe restore`.
+- Ledge uses a keyboard hook for the Windows key and Alt+Tab. It is removed while a full-screen app is in front, but no promise can be made about any game's anti-cheat.
+- Settings and the log stay beside the app. Reading sign-in codes from notifications is off until you turn it on.
+
+## Build and run
+
+Needs Windows 11 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+```powershell
+cd ledge
+dotnet build -c Release -o bin/app
+.\bin\app\Ledge.exe
+```
+
+Right-click the bar for settings, or to quit. These commands reach the running copy:
+
+```
+Ledge.exe search | settings | controls | tray | close | quit
+Ledge.exe edge top|bottom
+Ledge.exe shape swell|islands|flat
+```
+
+## Tests
+
+```powershell
+cd ledge-tests
+dotnet build -c Release -o out
+.\out\t.exe          # sums, sign-in codes, file list, readings, a pretend render server
+.\out\t.exe shots    # draws each state to a picture, into .\shots
+```
+
+## Not tested yet
+
+More than one monitor, display scaling other than 100%, sleep and resume, and games with anti-cheat.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `ledge/` | The app: C# and WPF |
+| `ledge-tests/` | Automatic checks and state pictures |
+| `docs/design.html` | The original clickable design |
