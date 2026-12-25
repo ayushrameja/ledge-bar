@@ -38,17 +38,22 @@ Ledge sets these through the folder setting Windows already has for custom icons
 
 ## How light is it?
 
-| | First version | Now |
+Sitting idle, next to [YASB](https://github.com/amnweb/yasb) 2.1.0, a well-known bar for Windows:
+
+| | Ledge | YASB |
 |---|---|---|
-| Private memory, main app | 155 MB | 56 MB |
-| Private memory, safety helper | 8 MB | 8 MB |
-| Processor, sitting idle | 3.9% of one core | 0.9% of one core |
+| Memory in Task Manager | 32 MB | 86 MB |
+| Private memory in total | 61 MB | 94 MB |
+| Memory with shared Windows files | 166 MB | 148 MB |
+| Processor | 0.2% of one core | 0.7% of one core |
 
-Opening settings and trying wallpapers takes the main app to about 72 MB.
+YASB is lower in the third row. Ledge runs as two programs, the bar and its safety helper, and files they share are counted twice there.
 
-These are single short samples (12 seconds before, 20 seconds after) on one Windows 11 desktop at 2560x1440. They show progress between versions. They are not a comparison with other apps, which have not been measured here.
+**How it was measured.** Three rounds on 26 December 2026 on one Windows 11 desktop at 2560x1440, in a different order each time, 90 seconds after starting, with 54 samples for each app. Memory is the middle value and processor use is the average. Ledge had its factory settings. YASB showed the same things: open apps, song, clock, memory, graphics and volume. Neither used graphics memory, and Windows' own drawing was about as busy as with no bar at all. The samples are in `docs/idle.csv`, and `ledge-tests/measure.ps1` takes the same measurements on your PC.
 
-What made the difference: drawing without the graphics driver, keeping the file list as one compact block, reading graphics figures from Windows instead of a driver library, and rebuilding the app list when Windows reports a change instead of every second.
+**What it doesn't say.** This is idle use on one PC. Opening settings and trying wallpapers takes Ledge's main program to about 72 MB of private memory. YASB has many more widgets and can be restyled completely, and other bars have not been measured.
+
+What made the difference: drawing without the graphics driver, keeping the file list as one compact block, reading graphics figures from Windows instead of a driver library, and rebuilding the app list when Windows reports a change instead of every second. The first version of Ledge used 163 MB of private memory and 3.9% of one core, in a single short sample.
 
 ## Safety
 
