@@ -16,8 +16,8 @@ class Bar
     readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromSeconds(1) }, watch = new() { Interval = TimeSpan.FromMilliseconds(60) };
     readonly List<Action> live = new();
     readonly Media media = new(); readonly Stats stats = new(); readonly Renders video; readonly DeepWork deep; readonly LoginCodes codes = new(); readonly Keys keys = new(); readonly Switcher switcher = new(); readonly TrayHost tray = new(); string sideKind = "";
-    string state = "clock", panel = "", appsKey = "", restKey = ""; string? chosen; bool hidden, sideOpen, wasDown; uint barMsg, tbCreated; IntPtr hwnd; DateTime? timerEnd; bool timerRang; DateTime opened;
-    Native.WinEventProc? fgProc; IntPtr lastFg; List<Win> wins = new(); string typed = ""; DateTime copiedAt;
+    string state = "clock", panel = "", appsKey = "", restKey = ""; string? chosen; bool hidden, sideOpen, wasDown; uint barMsg, tbCreated; IntPtr hwnd; DateTime? timerEnd; bool timerRang; DateTime opened, rangAt, shutAt; string shut = ""; bool stopping; SwellWindow? keyed;
+    Native.WinEventProc? fgProc; IntPtr lastFg; List<Win> wins = new(); DateTime copiedAt;
 
     public Bar(Settings s)
     {
@@ -27,12 +27,19 @@ class Bar
         root.Children.Add(left); root.Children.Add(rightBox); root.Children.Add(edge); strip.Content = root;
         strip.MouseRightButtonUp += (_, e) => { if (!e.Handled) Menu(); }; swell.MouseRightButtonUp += (_, _) => Menu();
         swell.MouseWheel += (_, e) => { if (panel == "") Cycle(e.Delta < 0 ? 1 : -1); };
-        side.Shape.KeepBarFree = true; swell.Title = side.Title = "Ledge"; swell.PreviewKeyDown += SwellKey;
+        side.Shape.KeepBarFree = true; swell.Title = side.Title = "Ledge"; swell.PreviewKeyDown += SwellKey; side.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { CloseSide(); e.Handled = true; } };
         tick.Tick += (_, _) => Tick(); watch.Tick += (_, _) => Watch();
-        Search.Timer += t => { timerEnd = DateTime.Now + t; timerRang = false; chosen = null; Close(); };
+        Search.Timer += t => { timerEnd = DateTime.Now + t; timerRang = false; chosen = null; Close(); }; Search.Panel += p => { if (p == "controls") OpenSide(); else if (p == "tray") OpenTray(); else Open(p); Enter(p is "controls" or "tray" ? side : swell); };
         keys.WinTapped += () => strip.Dispatcher.BeginInvoke(() => { if (panel == "search") Close(); else OpenSearch(); });
         keys.Switcher += c => strip.Dispatcher.BeginInvoke(() => switcher.Do(c));
         switcher.Closed += () => keys.SwitcherOpen = false;
+        // Closing one of these for real would leave Ledge half alive: no bar, and the Windows taskbar still hidden. Alt+F4 shuts the panel; a request to the bar itself quits.
+        foreach (var w in new Window[] { strip, swell, side })
+        {
+            w.Closing += (_, e) => { if (stopping) return; e.Cancel = true; if (w == strip) strip.Dispatcher.BeginInvoke(() => Quit()); else if (w == swell) Close(); else CloseSide(); };
+            w.DpiChanged += (_, e) => { if (e.OriginalSource == w) strip.Dispatcher.BeginInvoke(DispatcherPriority.Background, () => { if (!stopping) Apply(); }); }; // every picture added to a panel sends this event too
+        }
+        tray.CloseAsked += () => strip.Dispatcher.BeginInvoke(() => Quit());
     }
 
     public void Start()
@@ -41,13 +48,13 @@ class Bar
         barMsg = Native.RegisterWindowMessage("LedgeBar"); tbCreated = Native.RegisterWindowMessage("TaskbarCreated");
         Register(); shellMsg = Native.RegisterWindowMessage("SHELLHOOK"); Native.RegisterShellHookWindow(hwnd);
         strip.Show(); swell.Owner = strip; side.Owner = strip; Ui.Style(swell); Ui.Style(side); swell.Show(); side.Show();
-        AppIndex.Load(); Search.Warm(set); Apply(); tick.Start();
+        Search.Warm(set); Apply(); tick.Start();
         fgProc = (_, _, _, _, _, _, _) => strip.Dispatcher.BeginInvoke(Foreground); Native.SetWinEventHook(3, 3, 0, fgProc, 0, 0, 0);
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) => { if (e.Category == Microsoft.Win32.UserPreferenceCategory.Desktop) strip.Dispatcher.BeginInvoke(() => { if (!Theme.Presets.ContainsKey(set.Colours)) Theme.Apply(set.Colours); }); };
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => strip.Dispatcher.BeginInvoke(Apply);
         Tick(); var settle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) }; settle.Tick += (_, _) => { settle.Stop(); Task.Run(Memory.Tidy); }; settle.Start();
     }
-    public void Stop() { Native.DeregisterShellHookWindow(hwnd); tick.Stop(); watch.Stop(); keys.Stop(); var d = Abd(); Native.SHAppBarMessage(1, ref d); tray.Stop(); WindowsTaskbar.Restore(); }
+    public void Stop() { if (stopping) return; stopping = true; Native.DeregisterShellHookWindow(hwnd); tick.Stop(); watch.Stop(); keys.Stop(); var d = Abd(); Native.SHAppBarMessage(1, ref d); tray.Stop(); WindowsTaskbar.Restore(); }
 
     // ---------- place on screen ----------
     Native.APPBARDATA Abd() => new() { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = hwnd, uCallbackMessage = barMsg, uEdge = set.Top ? 1u : 3u };
@@ -63,13 +70,15 @@ class Bar
     }
     /// <summary>
     /// Makes the free area exactly the screen minus this bar. Windows can go on counting its own hidden taskbar,
-    /// on either edge, which leaves a gap beside maximised windows. Space held by other docks is left alone.
+    /// on either edge, which leaves a gap beside maximised windows. Docks on the other edges keep their space.
     /// </summary>
     void CheckSpace()
     {
         if (!set.HideTaskbar) return; var s = Native.Screen; int px = (int)Math.Round(Total * VisualTreeHelper.GetDpi(strip).DpiScaleY);
         var now = new Native.RECT(); Native.WorkArea(0x30, 0, ref now, 0); int top = now.T - s.T, bottom = s.B - now.B;
-        Native.GetWindowRect(WindowsTaskbar.Main, out var tb); int own = tb.B - tb.T; bool atTop = WindowsTaskbar.Edge() == 1;
+        if (top == (set.Top ? px : 0) && bottom == (set.Top ? 0 : px)) return;
+        // Where the hidden taskbar is comes from its window. Asking Explorer would hang the bar whenever Explorer hangs.
+        Native.GetWindowRect(WindowsTaskbar.Main, out var tb); int own = tb.B - tb.T; bool atTop = tb.T + tb.B < s.B;
         int wantTop = set.Top ? px : atTop && top == own ? 0 : top, wantBottom = !set.Top ? px : !atTop && bottom == own ? 0 : bottom;
         if (top == wantTop && bottom == wantBottom) return;
         var r = now; r.T = s.T + wantTop; r.B = s.B - wantBottom; Native.WorkArea(0x2F, 0, ref r, 0); Refit(now, r); // told quietly: when Explorer hears of it, it puts its own idea back
@@ -77,10 +86,11 @@ class Bar
     /// <summary>Stretches windows that were maximised to the old free area so they fill the new one.</summary>
     static void Refit(Native.RECT was, Native.RECT now)
     {
+        var main = Native.MonitorFromWindow(0, 1);
         foreach (var w in Windows_.List())
         {
-            if (!Native.IsZoomed(w.H)) continue; Native.GetWindowRect(w.H, out var r); int edge = Math.Max(0, was.L - r.L);
-            if (Math.Abs(r.L + edge - was.L) > 2 || r.L > was.R) continue; // on another monitor
+            if (!Native.IsZoomed(w.H) || Native.MonitorFromWindow(w.H, 2) != main) continue; Native.GetWindowRect(w.H, out var r); int edge = Math.Max(0, was.L - r.L);
+            if (Math.Abs(r.L + edge - was.L) > 2) continue;
             Native.SetWindowPos(w.H, 0, now.L - edge, now.T - edge, now.R - now.L + 2 * edge, now.B - now.T + 2 * edge, 0x4014);
         }
     }
@@ -89,15 +99,17 @@ class Bar
     {
         if (m == tbCreated && tbCreated != 0 && !startingTray) { Register(); if (set.HideTaskbar) WindowsTaskbar.Hide(); Reserve(); }
         else if (m == shellMsg && shellMsg != 0) { if ((int)w is 1 or 2 or 6) windowsChanged = true; }
-        else if (m == barMsg && w == 1 ) Reserve();
+        else if (m == barMsg && w == 1) Reserve();
+        else if (m == 0x1A && w == 0x2F && !stopping) strip.Dispatcher.BeginInvoke(CheckSpace); // the free area changed: Explorer puts its own idea back a moment after any move
         return 0;
     }
 
     /// <summary>Re-reads every setting. Safe to call after any change.</summary>
     public void Apply()
     {
-        bool isl = set.Shape == BarShape.Islands; double sw = SystemParameters.PrimaryScreenWidth, sh = SystemParameters.PrimaryScreenHeight;
-        if (set.HideTaskbar) { WindowsTaskbar.Hide(); if (!tray.Running) { startingTray = true; tray.Start(); strip.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => startingTray = false); } } else { tray.Stop(); WindowsTaskbar.Restore(); }
+        bool isl = set.Shape == BarShape.Islands; var scr = Ui.Screen(strip); double sw = scr.Width, sh = scr.Height;
+        if (set.HideTaskbar) { WindowsTaskbar.Hide(); if (!tray.Running) { startingTray = true; tray.Start(); strip.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => { tray.Ask(); startingTray = false; }); } // asked for last: while Ledge talks to Explorer its own tray window stands aside and would miss icons
+             } else { tray.Stop(); WindowsTaskbar.Restore(); }
         strip.Width = sw; strip.Height = Total; strip.Top = set.Top ? 0 : sh - Total; root.Background = isl ? null : Theme.Bar;
         var m = isl ? new Thickness(10, set.Top ? 8 : 0, 10, set.Top ? 0 : 8) : new Thickness(0);
         foreach (var b in new[] { left, rightBox }) { b.Margin = m; b.Background = isl ? Theme.Bar : null; b.CornerRadius = new(isl ? 16 : 0); b.Padding = new(isl ? 6 : 10, 0, isl ? 6 : 10, 0); }
@@ -120,7 +132,13 @@ class Bar
     {
         try
         {
-            SetHidden(set.HideInFullScreen && Windows_.FullScreen()); if (set.HideTaskbar) { WindowsTaskbar.KeepHidden(); tray.StayFirst(); }
+            // While Alt is held, Windows' own switcher may be showing over a game. That is not the game ending.
+            if (Native.GetAsyncKeyState(0x12) >= 0) SetHidden(set.HideInFullScreen && Windows_.FullScreen()); if (set.HideTaskbar) { WindowsTaskbar.KeepHidden(); tray.StayFirst(); }
+            if (timerEnd is { } e && DateTime.Now >= e) // before the line below, so a timer also rings during a game, and its note waits until the bar is back
+            {
+                if (!timerRang) { timerRang = true; rangAt = DateTime.Now; chosen = null; System.Media.SystemSounds.Exclamation.Play(); }
+                if (hidden) rangAt = DateTime.Now; else if (DateTime.Now - rangAt > TimeSpan.FromMinutes(2)) timerEnd = null;
+            }
             if (hidden) return;
             beat++; Remember(Native.GetForegroundWindow());
             // Windows says when an app opens or closes, so the full list is only a slow safety check here.
@@ -130,14 +148,13 @@ class Bar
             Refresh();
             var jobs = new List<Task>(); if (set.Song && (beat % 2 == 1 || panel == "music")) jobs.Add(media.Poll()); if (set.Render) jobs.Add(video.Poll()); if (set.LoginCodes) jobs.Add(codes.Poll());
             await Task.WhenAll(jobs);
-            if (timerEnd is { } e && DateTime.Now >= e) { if (!timerRang) { timerRang = true; chosen = null; System.Media.SystemSounds.Exclamation.Play(); } if (DateTime.Now - e > TimeSpan.FromMinutes(2)) timerEnd = null; }
             Refresh();
         }
         catch (Exception x) { Log.Write("Update: " + x); }
     }
     int beat; bool windowsChanged = true; uint shellMsg;
     uint Remember(IntPtr h) { Native.GetWindowThreadProcessId(h, out var p); if (p != Environment.ProcessId) lastFg = h; return p; }
-    void Foreground() { var p = Remember(Native.GetForegroundWindow()); if (panel == "search" && p != Environment.ProcessId && (DateTime.Now - opened).TotalMilliseconds > 400) Close(); if (!hidden) { BuildApps(); Refresh(); } }
+    void Foreground() { var p = Remember(Native.GetForegroundWindow()); if (keyed != null && p != Environment.ProcessId && (DateTime.Now - opened).TotalMilliseconds > 400) { if (keyed == side) CloseSide(); else Close(); } if (!hidden) { BuildApps(); Refresh(); } }
 
     List<string> Available()
     {
@@ -155,7 +172,7 @@ class Bar
     {
         var a = Available(); var want = chosen != null && a.Contains(chosen) && a[0] != "code" ? chosen : a[0];
         if (panel == "") { state = want; Rest(); } else foreach (var f in live) f();
-        edge.Width = set.Render && video.Running && video.Percent > 0 ? SystemParameters.PrimaryScreenWidth * video.Percent / 100 : 0;
+        edge.Width = set.Render && video.Running && video.Percent > 0 ? Ui.Screen(strip).Width * video.Percent / 100 : 0;
         foreach (var f in rightLive) f();
         if (panel != "" && panel != "search") Fit();
     }
@@ -196,9 +213,9 @@ class Bar
     }
     void CopyCode()
     {
-        try { var d = new DataObject(); d.SetText(codes.Code!.Replace(" ", "").Replace("-", "")); d.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4])); d.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4])); Clipboard.SetDataObject(d, true); }
+        var c = codes.Code; try { var d = new DataObject(); d.SetText(c!.Replace(" ", "").Replace("-", "")); d.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4])); d.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4])); Clipboard.SetDataObject(d, true); }
         catch (Exception e) { Log.Write("Copy: " + e.Message); return; }
-        copiedAt = DateTime.Now; Refresh(); var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) }; t.Tick += (_, _) => { t.Stop(); codes.Code = null; Refresh(); }; t.Start();
+        copiedAt = DateTime.Now; Refresh(); var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) }; t.Tick += (_, _) => { t.Stop(); if (codes.Code == c) codes.Code = null; Refresh(); }; t.Start();
     }
 
     // ---------- panels ----------
@@ -212,16 +229,28 @@ class Bar
     public void Close()
     {
         if (panel == "") { CloseSide(); return; }
-        if (panel == "search") { Ui.Activatable(swell, false); var h = new WindowInteropHelper(swell).Handle; if (Native.GetForegroundWindow() == h && lastFg != 0 && Native.IsWindow(lastFg)) Native.Focus(lastFg); }
+        Leave(swell);
         panel = ""; restKey = ""; live.Clear(); Refresh(); if (!sideOpen) watch.Stop();
     }
+    // ---------- panels opened from the keyboard ----------
+    /// <summary>Gives a panel the keyboard. The bar never takes it otherwise, so clicking the bar leaves you typing where you were.</summary>
+    void Enter(SwellWindow w)
+    {
+        if (hidden || !(w == side ? sideOpen : panel != "")) return; opened = DateTime.Now; keyed = w; Ui.Activatable(w, true); Native.Focus(new WindowInteropHelper(w).Handle); w.Activate(); w.UpdateLayout(); w.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+    }
+    void Leave(SwellWindow w)
+    {
+        if (keyed != w) return; keyed = null; Ui.Activatable(w, false); if (Native.GetForegroundWindow() == new WindowInteropHelper(w).Handle && lastFg != 0 && Native.IsWindow(lastFg)) Native.Focus(lastFg);
+    }
+    /// <summary>True when this very click already closed the panel its button belongs to, so the button should not open it again.</summary>
+    bool JustShut(string p) { bool y = shut == p && DateTime.Now - shutAt < TimeSpan.FromSeconds(1); shut = ""; return y; }
     void Watch() // closes an open panel on a click anywhere else
     {
         bool down = Native.GetAsyncKeyState(1) < 0 || Native.GetAsyncKeyState(2) < 0; if (down && !wasDown)
         {
-            Native.GetCursorPos(out var p); double k = VisualTreeHelper.GetDpi(strip).DpiScaleX, x = p.X / k, y = p.Y / k, sh = SystemParameters.PrimaryScreenHeight, dist = set.Top ? y : sh - y; double cx = SystemParameters.PrimaryScreenWidth / 2;
-            if (panel != "" && !(Math.Abs(x - cx) < swell.BoxW / 2 && dist < swell.BoxH + 8)) Close();
-            if (sideOpen && !(x > side.Left && dist < side.BoxH + 8) && !(dist < Total && x > cx)) CloseSide();
+            Native.GetCursorPos(out var p); double k = VisualTreeHelper.GetDpi(strip).DpiScaleX, x = p.X / k, y = p.Y / k; var scr = Ui.Screen(strip); double sh = scr.Height, dist = set.Top ? y : sh - y, cx = scr.Width / 2, off = set.Shape == BarShape.Islands ? Total : 0; // the side panel starts below the islands
+            if (panel != "" && !(Math.Abs(x - cx) < swell.BoxW / 2 && dist < swell.BoxH + 8)) { if (strip.IsMouseOver) { shut = panel; shutAt = DateTime.Now; } Close(); }
+            if (sideOpen && !(x > side.Left && dist < off + side.BoxH + 8) && !(dist < Total && x > cx)) CloseSide();
         }
         wasDown = down; if (panel == "" && !sideOpen) watch.Stop();
     }
@@ -229,14 +258,15 @@ class Bar
     FrameworkElement ClockPanel()
     {
         var today = DateTime.Today; var month = new DateTime(today.Year, today.Month, 1); var box = new ContentControl { Focusable = false };
-        void Month()
+        void Month(int focus = -1)
         {
             var first = (int)System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek; var g = new System.Windows.Controls.Primitives.UniformGrid { Columns = 7 }; var names = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.AbbreviatedDayNames;
-            for (int i = 0; i < 7; i++) { var t = Ui.Text(names[(first + i) % 7][..2], 12, Theme.Dim); t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new(0, 0, 0, 6); g.Children.Add(t); }
+            for (int i = 0; i < 7; i++) { var n = names[(first + i) % 7]; var t = Ui.Text(n.Length > 2 ? n[..2] : n, 12, Theme.Dim); t.HorizontalAlignment = HorizontalAlignment.Center; t.Margin = new(0, 0, 0, 6); g.Children.Add(t); }
             int skip = ((int)month.DayOfWeek - first + 7) % 7; for (int i = 0; i < skip; i++) g.Children.Add(new Border());
             for (int d = 1; d <= DateTime.DaysInMonth(month.Year, month.Month); d++) { bool now = month.AddDays(d - 1) == today; var t = Ui.Text(d.ToString(), 14, now ? Theme.Bar : Theme.Ink, true, now); t.HorizontalAlignment = HorizontalAlignment.Center; g.Children.Add(new Border { Width = 32, Height = 30, CornerRadius = new(10), Background = now ? Theme.Accent : null, Child = t }); }
-            var nav = Ui.Row(4, Ui.Btn(Ui.Glyph("\uE76B", 12), () => { month = month.AddMonths(-1); Month(); Fit(); }, pad: new(10), name: "Previous month"), Ui.Btn(Ui.Glyph("\uE76C", 12), () => { month = month.AddMonths(1); Month(); Fit(); }, pad: new(10), name: "Next month"));
+            var nav = Ui.Row(4, Ui.Btn(Ui.Glyph("\uE76B", 12), () => { month = month.AddMonths(-1); Month(0); Fit(); }, pad: new(10), name: "Previous month"), Ui.Btn(Ui.Glyph("\uE76C", 12), () => { month = month.AddMonths(1); Month(1); Fit(); }, pad: new(10), name: "Next month"));
             box.Content = Ui.Col(8, Ui.Split(Ui.Text(month.ToString("MMMM yyyy"), 16, null, true, true), nav), g);
+            if (focus >= 0 && keyed == swell) { swell.UpdateLayout(); nav.Children[focus].Focus(); }
         }
         Month(); void T(int m) { timerEnd = DateTime.Now.AddMinutes(m); timerRang = false; chosen = null; Close(); }
         return Ui.Col(16, Ui.Split(Live(() => DateTime.Now.ToString(set.Clock24 ? "HH:mm" : "h:mm tt"), 34), Ui.Text(today.ToString("dddd d MMMM"), 15, Theme.Dim)), box,
@@ -260,9 +290,9 @@ class Bar
     FrameworkElement Meters()
     {
         var g = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1 };
-        if (stats.Gpu) g.Children.Add(Meter(() => $"{stats.VramUsed:0.0} of {stats.VramTotal:0} GB", "Graphics memory"));
+        if (stats.Gpu) g.Children.Add(Meter(() => stats.Known ? $"{stats.VramUsed:0.0} of {stats.VramTotal:0} GB" : "–", "Graphics memory"));
         g.Children.Add(Meter(() => $"{stats.RamUsed:0.0} of {stats.RamTotal:0} GB", "Memory"));
-        if (stats.Gpu) g.Children.Add(Meter(() => $"{stats.Temp}°C", "Graphics card")); return g;
+        if (stats.Gpu) g.Children.Add(Meter(() => stats.Known ? $"{stats.Temp}°C" : "–", "Graphics card")); return g;
     }
     FrameworkElement RenderPanel() => Ui.Col(16,
         Ui.Split(Ui.Col(2, Ui.Text("Rendering", 19, null, true, true), Live(() => video.Left + (video.Waiting > 0 ? $", {video.Waiting} more waiting" : ""), 13, false, Theme.Dim)), Live(Pct, 30)),
@@ -296,7 +326,7 @@ class Bar
     public void OpenSearch()
     {
         if (hidden) return; if (panel != "") Close(); var fg = Native.GetForegroundWindow(); Native.GetWindowThreadProcessId(fg, out var p); if (p != Environment.ProcessId) lastFg = fg;
-        Search.Warm(set); Open("search"); Ui.Activatable(swell, true); Native.Focus(new WindowInteropHelper(swell).Handle); swell.Activate(); swell.UpdateLayout(); Keyboard.Focus(box);
+        Search.Warm(set); Open("search"); keyed = swell; Ui.Activatable(swell, true); Native.Focus(new WindowInteropHelper(swell).Handle); swell.Activate(); swell.UpdateLayout(); Keyboard.Focus(box);
         swell.Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (panel == "search" && !box!.IsKeyboardFocused) { swell.Activate(); Keyboard.Focus(box); } });
     }
     FrameworkElement SearchPanel()
@@ -308,9 +338,11 @@ class Bar
     }
     async void Find()
     {
-        var q = box!.Text; int v = ++version; sel = 0; hits = Search.Quick(q, set); var quick = hits.Take(7).ToList(); if (q.Trim() != "" && Search.Sum(q) == null) hits = quick.Append(Search.Web(q.Trim())).ToList(); Show();
+        var q = box!.Text; int v = ++version; sel = 0; hits = Search.Quick(q, set); var quick = hits.Take(7).ToList(); var web = Search.Web(q.Trim()); if (q.Trim() != "" && Search.Sum(q) == null) hits = quick.Append(web).ToList(); Show();
         if (q.Trim().Length < 3) return; await Task.Delay(140); if (v != version) return; var files = await Task.Run(() => Search.Files(q)); if (v != version || files.Count == 0 || panel != "search") return;
-        hits = quick.Take(Math.Max(3, 7 - files.Count)).Concat(files).Take(7).Append(Search.Web(q.Trim())).ToList(); sel = Math.Min(sel, hits.Count - 1); Show();
+        // Files arrive a moment later. The line already picked stays picked and the first line never changes, so Enter runs what was on screen when you pressed it.
+        var cur = sel < hits.Count ? hits[sel] : null; var keep = quick.Take(Math.Max(sel + 1, Math.Max(3, 7 - files.Count))).ToList();
+        hits = (keep.Count == 0 ? files.Prepend(web) : keep.Concat(files).Take(7).Append(web)).ToList(); sel = cur == null ? 0 : Math.Max(0, hits.IndexOf(cur)); Show();
     }
     void Show()
     {
@@ -324,7 +356,7 @@ class Bar
         if (hits.Count == 0) list.Children.Add(new Border { Padding = new(10), Child = Ui.Text("Type an app, a file, a sum, or “timer 10 min”.", 14, Theme.Dim) });
         if (panel == "search") Fit();
     }
-    void Run(Hit h) { lastFg = 0; Close(); h.Run(); }
+    void Run(Hit h) { if (!h.Back) lastFg = 0; Close(); h.Run(); }
     void SwellKey(object s, KeyEventArgs e)
     {
         if (e.Key == Key.Escape) { Close(); e.Handled = true; }
@@ -341,8 +373,8 @@ class Bar
         order.RemoveAll(k => !groups.ContainsKey(k) || set.Pins.Contains(k)); foreach (var k in groups.Keys) if (!set.Pins.Contains(k) && !order.Contains(k)) order.Add(k);
         var all = set.Pins.Concat(order).ToList(); var key = string.Join("|", all.Select(k => k + (groups.TryGetValue(k, out var g) ? g.Count + (g.Any(w => w.H == fg) ? "*" : "") : "0"))) + AppIndex.Apps.Count;
         if (key == appsKey) return; appsKey = key; apps.Children.Clear(); double size = Math.Min(42, set.Height - 6);
-        apps.Children.Add(Sized(Ui.Btn(Ui.Glyph("\uE721", 18), () => { if (panel == "search") Close(); else OpenSearch(); }, pad: new(0), name: "Search"), size));
-        double room = SystemParameters.PrimaryScreenWidth / 2 - 330; int max = (int)(room / size);
+        apps.Children.Add(Sized(Ui.Btn(Ui.Glyph("\uE721", 18), () => { if (panel == "search") Close(); else if (!JustShut("search")) OpenSearch(); }, pad: new(0), name: "Search"), size));
+        double room = Ui.Screen(strip).Width / 2 - 330; int max = (int)(room / size);
         foreach (var k in all.Take(max))
         {
             groups.TryGetValue(k, out var ws); var exe = ws?[0].Exe; var g = new Grid { Width = size, Height = size }; var ic = Windows_.Icon(k, exe);
@@ -358,7 +390,7 @@ class Bar
     {
         var ws = Windows_.List().Where(w => w.Key == k).ToList(); if (ws.Count == 0) { Windows_.Launch(k); return; }
         var fg = Native.GetForegroundWindow(); var i = ws.FindIndex(w => w.H == fg);
-        if (i < 0) Native.Focus(ws[0].H); else if (ws.Count == 1) Native.ShowWindow(fg, 6); else Native.Focus(ws[^1].H); // the least recent one, so clicks go round all of them
+        if (i < 0) Native.Focus(ws[0].H); else if (ws.Count == 1) Native.Minimise(fg); else Native.Focus(ws[^1].H); // the least recent one, so clicks go round all of them
     }
 
     // ---------- status, right ----------
@@ -367,15 +399,15 @@ class Bar
     {
         right.Children.Clear(); rightLive.Clear();
         if (set.ShowVram || set.ShowTemp) stats.UseGpu();
-        void Stat(string cap, Func<string> f) { var v = Ui.Text(f(), 15, null, true, true); rightLive.Add(() => { var s = f(); if (v.Text != s) v.Text = s; }); right.Children.Add(Ui.Btn(Ui.Row(7, Ui.Text(cap, 12, Theme.Dim), v), () => { if (panel == "pc") Close(); else Open("pc"); }, pad: new(10, 8, 10, 8), name: "Memory and graphics")); }
-        if (set.ShowVram && stats.Gpu) Stat("VRAM", () => $"{stats.VramUsed:0.0} GB"); if (set.ShowRam) Stat("RAM", () => $"{stats.RamPct}%"); if (set.ShowTemp && stats.Gpu) Stat("GPU", () => $"{stats.Temp}°");
+        void Stat(string cap, Func<string> f) { var v = Ui.Text(f(), 15, null, true, true); rightLive.Add(() => { var s = f(); if (v.Text != s) v.Text = s; }); right.Children.Add(Ui.Btn(Ui.Row(7, Ui.Text(cap, 12, Theme.Dim), v), () => { if (panel == "pc") Close(); else if (!JustShut("pc")) Open("pc"); }, pad: new(10, 8, 10, 8), name: "Memory and graphics")); }
+        if (set.ShowVram && stats.Gpu) Stat("VRAM", () => stats.Known ? $"{stats.VramUsed:0.0} GB" : "–"); if (set.ShowRam) Stat("RAM", () => $"{stats.RamPct}%"); if (set.ShowTemp && stats.Gpu) Stat("GPU", () => stats.Known ? $"{stats.Temp}°" : "–");
         if (set.HideTaskbar) right.Children.Add(Ui.Btn(Ui.Glyph(set.Top ? "\uE70D" : "\uE70E", 12), () => { if (sideOpen && sideKind == "tray") CloseSide(); else OpenTray(); }, pad: new(10), name: "Icons from other apps"));
         right.Children.Add(Ui.Btn(Ui.Row(12, Ui.Glyph("\uE701"), Ui.Glyph("\uE767")), () => { if (sideOpen && sideKind == "controls") CloseSide(); else OpenSide(); }, pad: new(10), name: "Quick controls"));
         if (set.ShowClock)
         {
             var t = Ui.Text("", 18, null, true, true);
             void Now() { var a = DateTime.Now.ToString(set.Clock24 ? "HH:mm" : "h:mm tt"); if (t.Text != a) t.Text = a; }
-            Now(); rightLive.Add(Now); right.Children.Add(Ui.Btn(t, () => { if (panel == "clock") Close(); else Open("clock"); }, pad: new(10, 6, 10, 6), name: "Time and calendar"));
+            Now(); rightLive.Add(Now); right.Children.Add(Ui.Btn(t, () => { if (panel == "clock") Close(); else if (!JustShut("clock")) Open("clock"); }, pad: new(10, 6, 10, 6), name: "Time and calendar"));
         }
         foreach (FrameworkElement e in right.Children) e.VerticalAlignment = VerticalAlignment.Center;
     }
@@ -406,32 +438,36 @@ class Bar
     {
         sideOpen = true; wasDown = true; bool isl = set.Shape == BarShape.Islands; double over = isl ? 0 : set.Height - 14;
         var wrap = new Border { Padding = new(0, set.Top ? over : 0, 0, set.Top ? 0 : over), Child = new Border { Width = 320, Padding = new(20), Child = content } };
-        if (isl) side.Shape.Gap = Total + 8; side.Place(set); if (isl) side.Top = set.Top ? Total : SystemParameters.PrimaryScreenHeight - side.Height - Total;
+        if (isl) side.Shape.Gap = Total + 8; side.Place(set); if (isl) side.Top = set.Top ? Total : Ui.Screen(side).Height - side.Height - Total;
         side.Put(wrap, true); side.Grow(320, 1, false); FitSide(); watch.Start();
     }
     /// <summary>Icons other apps keep in the notification area, with the same clicks as usual.</summary>
     public void OpenTray()
     {
-        if (hidden) return; if (panel != "") Close(); CloseSide(); sideKind = "tray"; var host = new ContentControl { Focusable = false };
+        if (hidden) return; if (panel != "") Close(); CloseSide(); sideKind = "tray"; var host = new ContentControl { Focusable = false }; bool twice = false;
+        // The panel stays until a second click can no longer come. Closed sooner, that click would land on the window behind.
+        var wait = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Native.GetDoubleClickTime()) }; wait.Tick += (_, _) => { wait.Stop(); Shut(); };
+        void Shut() { if (sideOpen && trayHost == host) CloseSide(); }
         void Fill()
         {
             var list = tray.Icons.ToList(); if (list.Count == 0) { host.Content = Ui.Text("No app is using a tray icon right now.", 14, Theme.Dim); return; }
             var g = new WrapPanel { Margin = new(-4) };
             foreach (var i in list)
             {
-                var im = new Image { Source = i.Image, Width = 20, Height = 20 }; var b = Ui.Btn(im, () => { CloseSide(); TrayHost.Click(i, false); }, pad: new(0), name: i.Tip == "" ? "Icon without a name" : i.Tip); b.Width = b.Height = 44; b.Margin = new(4);
-                b.MouseDoubleClick += (_, e) => { if (e.ChangedButton == MouseButton.Left) TrayHost.Click(i, false, true); }; b.MouseRightButtonUp += (_, e) => { e.Handled = true; CloseSide(); TrayHost.Click(i, true); }; g.Children.Add(b);
+                var im = new Image { Source = i.Image, Width = 20, Height = 20 }; var b = Ui.Btn(im, () => { if (twice) { Shut(); return; } TrayHost.Click(i, false); wait.Stop(); wait.Start(); }, pad: new(0), name: i.Tip == "" ? "Icon without a name" : i.Tip); b.Width = b.Height = 44; b.Margin = new(4);
+                b.MouseDoubleClick += (_, e) => { if (e.ChangedButton != MouseButton.Left) return; wait.Stop(); twice = true; TrayHost.Click(i, false, true); }; b.MouseRightButtonUp += (_, e) => { e.Handled = true; CloseSide(); TrayHost.Click(i, true); }; g.Children.Add(b);
             }
             host.Content = g;
         }
-        Fill(); ShowSide(host);
+        Fill(); trayHost = host; ShowSide(host);
     }
+    ContentControl? trayHost;
     Button Tile(string n, TextBlock cap, out Action<bool> paint)
     {
         var a = Ui.Text(n, 14, bold: true); var b = Ui.Btn(Ui.Col(1, a, cap), () => { }, Theme.Soft, radius: 12, pad: new(12, 10, 12, 10)); System.Windows.Automation.AutomationProperties.SetName(b, n); b.Margin = new(4); b.HorizontalContentAlignment = HorizontalAlignment.Left; cap.Foreground = Theme.Dim;
         paint = on => { b.Background = on ? Theme.Accent : Theme.Soft; b.Tag = on ? Theme.Accent : Theme.Hover; a.Foreground = on ? Theme.Bar : Theme.Ink; cap.Foreground = on ? Theme.Bar : Theme.Dim; }; return b;
     }
-    void CloseSide() { if (!sideOpen) return; sideOpen = false; side.Put(null, false); side.Grow(0, 0, false); }
+    void CloseSide() { if (!sideOpen) return; Leave(side); sideOpen = false; trayHost = null; side.Put(null, false); side.Grow(0, 0, false); }
 
     // ---------- menus ----------
     static MenuItem Item(string s, Action a) { var i = new MenuItem { Header = s }; i.Click += (_, _) => a(); return i; }
@@ -447,7 +483,7 @@ class Bar
         foreach (var w in ws.Take(8)) l.Add(Item((w.Title.Length > 50 ? w.Title[..50] + "…" : w.Title).Replace("_", "__"), () => Native.Focus(w.H))); if (ws.Count > 0) l.Add(new Separator());
         l.Add(Item("Open " + (ws.Count > 0 ? "a new window" : name.Replace("_", "__")), () => Windows_.Launch(k, ws.FirstOrDefault()?.Exe)));
         l.Add(set.Pins.Contains(k) ? Item("Unpin", () => { set.Pins.Remove(k); set.Save(); BuildApps(); }) : Item("Pin", () => { set.Pins.Add(k); set.Save(); BuildApps(); }));
-        if (ws.Count > 0) l.Add(Item(ws.Count == 1 ? "Close window" : $"Close {ws.Count} windows", () => { foreach (var w in ws) Native.PostMessage(w.H, 0x10, 0, 0); })); Pop(l.ToArray());
+        if (ws.Count > 0) l.Add(Item(ws.Count == 1 ? "Close window" : $"Close {ws.Count} windows", () => { foreach (var w in ws) Native.CloseWindow(w.H); })); Pop(l.ToArray());
     }
-    public void Switch(string c) => switcher.Do(c);
+    public void Switch(string c) => switcher.Do(c, false);
 }

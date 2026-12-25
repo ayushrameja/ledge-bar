@@ -5,7 +5,9 @@ namespace Ledge;
 /// <summary>Hides the Windows taskbar and, whatever happens, puts it back.</summary>
 static class WindowsTaskbar
 {
-    static int original = -1;
+    /// <summary>These names exist only while a running Ledge, or a guard, holds them. They belong to one signed-in person.</summary>
+    public const string One = @"Local\Ledge.One"; const string GuardName = @"Local\Ledge.Guard", BackName = @"Local\Ledge.Back";
+    static int original, beats; static bool kept;
     public static bool Hidden { get; private set; }
     /// <summary>Explorer's own taskbar, never the stand-in Ledge uses to receive tray icons.</summary>
     public static IntPtr Main
@@ -13,37 +15,69 @@ static class WindowsTaskbar
         get { IntPtr h = 0; while ((h = Native.FindWindowEx(0, h, "Shell_TrayWnd", null)) != 0) { Native.GetWindowThreadProcessId(h, out var p); if (p != Environment.ProcessId) return h; } return 0; }
     }
     static Native.APPBARDATA Data() => new() { cbSize = Marshal.SizeOf<Native.APPBARDATA>(), hWnd = Main };
-    public static int State() { var d = Data(); return (int)Native.SHAppBarMessage(4, ref d); }
+    static int State() { var d = Data(); return (int)Native.SHAppBarMessage(4, ref d); }
     static void SetState(int s) { var d = Data(); d.lParam = s; Native.SHAppBarMessage(10, ref d); }
 
     /// <summary>Which edge the taskbar uses now. 1 is the top, 3 the bottom.</summary>
     public static uint Edge() { var d = Data(); Native.SHAppBarMessage(5, ref d); return d.uEdge; }
 
-    static void Show(bool on)
-    {
-        var h = Main; if (h != 0) Native.ShowWindow(h, on ? 8 : 0);
-    }
+    static void Show(bool on) { var h = Main; if (h != 0) Native.ShowWindowAsync(h, on ? 8 : 0); }
+
+    /// <summary>How the taskbar was set before Ledge hid it. On disk, so a crash or a power cut can't make Ledge's own change look like yours.</summary>
+    static string Note => Files.Of("ledge.taskbar");
+    static int? Saved() { try { return int.TryParse(File.ReadAllText(Note), out var s) ? s : null; } catch { return null; } }
     public static void Hide()
     {
-        if (original < 0) { original = State(); StartGuard(original); }
+        if (!Hidden)
+        {
+            original = Saved() ?? State(); try { File.WriteAllText(Note, original.ToString()); kept = true; } catch (Exception e) { kept = false; Log.Write("Taskbar note: " + e.Message); }
+            if (!Exists(GuardName)) StartGuard();
+        }
+        else if (!Native.IsWindowVisible(Main)) return;
         SetState(1); Show(false); Hidden = true;
     }
-    public static void KeepHidden() { if (Hidden && Native.IsWindowVisible(Main)) { SetState(1); Show(false); } }
-    public static void Restore() { if (original >= 0) Restore(original); Hidden = false; }
-    public static void Restore(int state) { SetState(state); Show(true); }
-
-    /// <summary>A second tiny process that waits for this one to end, so a crash still brings the taskbar back.</summary>
-    static void StartGuard(int state)
+    public static void KeepHidden()
     {
-        try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"--guard {Environment.ProcessId} {state}") { UseShellExecute = false, CreateNoWindow = true }); }
-        catch (Exception e) { Log.Write("Guard did not start: " + e.Message); }
+        if (!Hidden) return; if (++beats % 60 == 0 && !Exists(GuardName)) StartGuard();
+        var h = Main; if (Native.IsWindowVisible(h) && !Native.IsHungAppWindow(h)) { SetState(1); Show(false); }
     }
-    public static void Guard(int pid, int state)
+    public static void Restore() { if (!Hidden) return; Hidden = false; Restore(original); }
+    static void Restore(int state) { Show(true); SetState(state); try { File.Delete(Note); } catch { } }
+
+    static bool Exists(string name) { if (!Mutex.TryOpenExisting(name, out var m)) return false; m.Dispose(); return true; }
+    /// <summary>
+    /// A second tiny process that waits for this one to end, so a crash still brings the taskbar back.
+    /// It has its own file name, and no living parent, so that ending Ledge in Task Manager does not end it too.
+    /// </summary>
+    static void StartGuard()
     {
-        try { Process.GetProcessById(pid).WaitForExit(); } catch { }
+        var exe = Path.Combine(AppContext.BaseDirectory, "LedgeGuard.exe"); if (!File.Exists(exe)) exe = Environment.ProcessPath!;
+        Spawn(exe, $"--guard {Environment.ProcessId}{(kept ? "" : " " + original)}");
+    }
+    static void Spawn(string exe, string args) { try { Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true })?.Dispose(); } catch (Exception e) { Log.Write("Guard did not start: " + e.Message); } }
+    public static void Detach(string[] a) => Spawn(Environment.ProcessPath!, "--watch " + string.Join(' ', a));
+    public static void Guard(int pid, int? state)
+    {
+        using var back = new EventWaitHandle(false, EventResetMode.AutoReset, BackName);
+        using (new Mutex(false, GuardName)) try { using var p = Process.GetProcessById(pid); p.WaitForExit(); } catch { }
+        if (back.WaitOne(0)) // Windows was shutting down. Still here half a minute later means someone cancelled it.
+        { Thread.Sleep(30_000); if (!Exists(One)) Spawn(Path.Combine(AppContext.BaseDirectory, "Ledge.exe"), ""); return; }
         Thread.Sleep(300);
-        if (Process.GetProcessesByName("Ledge").Any(p => p.Id != Environment.ProcessId)) return; // a new Ledge has taken over
-        Restore(state);
+        // A new Ledge may have started. It takes over once it has a guard of its own; until then this one stays.
+        while (Exists(One)) { if (Exists(GuardName)) return; Thread.Sleep(1000); }
+        if ((Saved() ?? state) is { } s) Restore(s);
+    }
+    /// <summary>Asks the guard to start Ledge again if the shutdown that is ending it gets cancelled.</summary>
+    public static void ComeBack() { try { using var e = EventWaitHandle.OpenExisting(BackName); e.Set(); } catch { } }
+
+    /// <summary>For "Ledge.exe restore". A copy that is stuck would go on hiding the taskbar and answering in its place, so every other copy ends first.</summary>
+    public static void Rescue()
+    {
+        int here = Process.GetCurrentProcess().SessionId;
+        foreach (var name in new[] { "LedgeGuard", "Ledge" }) foreach (var p in Process.GetProcessesByName(name)) using (p)
+            try { if (p.Id == Environment.ProcessId || p.SessionId != here || Native.ExePath((uint)p.Id) is not { } f || !File.Exists(Path.Combine(Path.GetDirectoryName(f)!, "Ledge.dll"))) continue; p.Kill(); p.WaitForExit(3000); }
+            catch (Exception e) { Log.Write("Rescue: " + e.Message); }
+        Restore(Saved() ?? 0);
     }
 }
 
@@ -69,7 +103,7 @@ static class Windows_
             var t = Native.Title(h); if (t.Length == 0) return true;
             Native.GetWindowThreadProcessId(h, out var pid); if (pid == me) return true;
             if (Native.Class(h) is "Progman" or "WorkerW") return true;
-            if (!known.TryGetValue(h, out var k)) { var exe = Native.ExePath(pid); known[h] = k = (Native.AppId(h) ?? exe ?? "pid:" + pid, exe); }
+            if (!known.TryGetValue(h, out var k)) { var exe = Native.ExePath(pid); known[h] = k = (Native.AppId(h) ?? Native.ProcessAppId(pid) ?? exe ?? "pid:" + pid, exe); }
             l.Add(new(h, t, k.key, k.exe));
             return true;
         }, IntPtr.Zero);
@@ -83,6 +117,7 @@ static class Windows_
         var id = key + "|" + size;
         if (icons.TryGetValue(id, out var i)) return i;
         i = (IsPath(key) ? null : Native.Icon(@"shell:AppsFolder\" + key, size)) ?? (IsPath(key) ? Native.Icon(key, size) : null) ?? (exe != null ? Native.Icon(exe, size) : null);
+        if (icons.Count > 300) icons.Clear(); // search adds one for every file it shows; pictures on screen keep their own copy
         return icons[id] = i;
     }
     public static void Launch(string key, string? exe = null)
@@ -124,12 +159,14 @@ class Keys
     public event Action<string>? Switcher; // next, prev, commit, cancel, back, or one typed letter
     /// <summary>Simulated keys are ignored, except while testing with LEDGE_TEST_KEYS=1.</summary>
     static readonly bool testKeys = Environment.GetEnvironmentVariable("LEDGE_TEST_KEYS") == "1";
-    IntPtr hook; uint tid; Native.HookProc? proc; bool alone, winDown; Thread? thread;
+    IntPtr hook; uint tid; Native.HookProc? proc; bool alone; Thread? thread;
+    // Inside the hook, Windows still reports how a key was before this press or release. Replaced only by the tests.
+    internal Func<int, bool> Held = k => Native.GetAsyncKeyState(k) < 0; internal Action Nudge = Native.Nudge;
 
     public bool Running => thread != null;
     public void Start()
     {
-        if (thread != null) return;
+        if (thread != null) return; alone = false;
         thread = new Thread(() =>
         {
             tid = Native.GetCurrentThreadId(); proc = Hook;
@@ -152,13 +189,13 @@ class Keys
         }
         return Native.CallNextHookEx(hook, code, w, l);
     }
-    bool Handle(uint vk, bool down, bool alt)
+    internal bool Handle(uint vk, bool down, bool alt)
     {
         if (vk is 0x5B or 0x5C)
         {
-            if (down) { if (!winDown) winDown = alone = true; return false; }
+            if (down) { if (!Held((int)vk)) alone = true; return false; } // a held key repeats; only its first press counts
             // Keys sent from here reach Windows before this release does, so Win still counts as held: that stops its own Start opening.
-            winDown = false; if (alone && Win) { alone = false; Native.Nudge(); WinTapped?.Invoke(); }
+            if (alone && Win) { alone = false; Nudge(); WinTapped?.Invoke(); }
             return false;
         }
         if (down) alone = false;
@@ -166,8 +203,8 @@ class Keys
         {
             if (vk is 0x12 or 0xA4 or 0xA5) { if (!down) { SwitcherOpen = false; Switcher?.Invoke("commit"); } return false; }
             if (vk is 0x10 or 0xA0 or 0xA1) return false;
-            if (!down) return true;
-            if (vk == 9) Switcher?.Invoke(Native.GetAsyncKeyState(0x10) < 0 ? "prev" : "next");
+            if (!down) return !Held((int)vk); // a key pressed before the switcher opened must be let go, or Windows thinks it is still held
+            if (vk == 9) Switcher?.Invoke(Held(0x10) ? "prev" : "next");
             else if (vk is 0x27 or 0x28) Switcher?.Invoke("next");
             else if (vk is 0x25 or 0x26) Switcher?.Invoke("prev");
             else if (vk == 0x1B) { SwitcherOpen = false; Switcher?.Invoke("cancel"); }
@@ -175,7 +212,7 @@ class Keys
             else if (vk is >= 0x30 and <= 0x5A or 0x20) Switcher?.Invoke(((char)vk).ToString().ToLowerInvariant());
             return true;
         }
-        if (vk == 9 && down && alt && AltTab) { SwitcherOpen = true; Native.Nudge(); Switcher?.Invoke("open"); return true; } // nudge: so letting go of Alt does not open a menu
+        if (vk == 9 && down && alt && AltTab) { SwitcherOpen = true; Nudge(); Switcher?.Invoke("open"); return true; } // nudge: so letting go of Alt does not open a menu
         return false;
     }
 }

@@ -20,12 +20,14 @@ class FileList
                 if (count >= Most) return; if (f.Name.Length > 255) continue;
                 if (used + f.Name.Length > text.Length) Array.Resize(ref text, text.Length * 2); if (count == items.Length) Array.Resize(ref items, count * 2);
                 f.Name.CopyTo(0, text, used, f.Name.Length);
-                items[count] = new() { At = used, Len = (byte)f.Name.Length, Folder = folder, When = (uint)Math.Clamp(new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeSeconds(), 0, uint.MaxValue) }; used += f.Name.Length; count++;
+                items[count] = new() { At = used, Len = (byte)f.Name.Length, Folder = folder, When = When(f) }; used += f.Name.Length; count++;
                 if (f is DirectoryInfo s && depth < 8 && s.Name is not ("node_modules" or "__pycache__" or "bin" or "obj") && !s.Name.StartsWith('.')) { folders.Add(count - 1); Walk(s, folders.Count - 1, depth + 1); }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
+    /// <summary>A damaged file can carry a date past the year 9999, which .NET refuses to read.</summary>
+    static uint When(FileSystemInfo f) { try { return (uint)Math.Clamp(new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeSeconds(), 0, uint.MaxValue); } catch (ArgumentOutOfRangeException) { return 0; } }
     /// <summary>Gives back the spare room left from growing.</summary>
     public void Done() { Array.Resize(ref text, used); Array.Resize(ref items, count); folders.TrimExcess(); }
     ReadOnlySpan<char> Name(int i) => text.AsSpan(items[i].At, items[i].Len);

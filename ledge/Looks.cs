@@ -25,7 +25,7 @@ static class Wallpapers
     public static void Follow(Settings s)
     {
         if (!s.DayNight) return; var now = Current; if (!Ours(now)) return;
-        var id = Path.GetFileNameWithoutExtension(now).Split('-')[0]; var want = File(id, Dark(DateTime.Now)); if (!want.Equals(now, StringComparison.OrdinalIgnoreCase)) Use(s, id, Dark(DateTime.Now));
+        var id = Path.GetFileNameWithoutExtension(now); if (id.LastIndexOf('-') is > 0 and var cut) id = id[..cut]; var want = File(id, Dark(DateTime.Now)); if (!want.Equals(now, StringComparison.OrdinalIgnoreCase)) Use(s, id, Dark(DateTime.Now));
     }
 }
 
@@ -35,10 +35,15 @@ static class FolderLook
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Custom { public int size; public uint mask; public IntPtr view, template; public uint c1; public IntPtr version, tip; public uint c2; public IntPtr clsid; public uint flags; public IntPtr icon; public uint iconLen; public int index; public IntPtr logo; public uint c3; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHGetSetFolderCustomSettings(ref Custom c, string path, uint rw);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string a, IntPtr b);
-    static readonly string Store = Path.Combine(AppContext.BaseDirectory, "ledge.folders.json");
+    internal static string Store = Files.Of("ledge.folders.json");
     record Old(string? Icon, int Index);
-    static Dictionary<string, Old> Saved() { try { return JsonSerializer.Deserialize<Dictionary<string, Old>>(File.ReadAllText(Store)) ?? new(); } catch { return new(); } }
-    static void Save(Dictionary<string, Old> d) => File.WriteAllText(Store, JsonSerializer.Serialize(d));
+    /// <summary>The icons folders had before. If this can't be read right now, the error goes up and nothing is changed, so no old icon is ever forgotten.</summary>
+    static Dictionary<string, Old> Saved()
+    {
+        if (!File.Exists(Store)) return new(); var t = File.ReadAllText(Store);
+        try { return JsonSerializer.Deserialize<Dictionary<string, Old>>(t) ?? new(); } catch (JsonException e) { Log.Write("Folder list was damaged, a copy is kept: " + e.Message); File.Copy(Store, Store + ".broken", true); return new(); }
+    }
+    static void Save(Dictionary<string, Old> d) => Files.Write(Store, JsonSerializer.Serialize(d));
 
     public static readonly string Icons = Path.Combine(AppContext.BaseDirectory, "icons");
     public static string? Problem(string folder)
@@ -74,13 +79,14 @@ static class Pickers
     static async void Fill(Image im, string file, int width)
     { try { im.Source = await Task.Run(() => { var b = new BitmapImage(); b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.DecodePixelWidth = width; b.UriSource = new Uri(file); b.EndInit(); b.Freeze(); return b; }); } catch (Exception e) { Log.Write("Preview: " + e.Message); } }
 
-    public static FrameworkElement Wallpaper(Settings s)
+    /// <summary>changed runs after a click, because picking the other time of day turns the clock swap off.</summary>
+    public static FrameworkElement Wallpaper(Settings s, Action changed)
     {
         var g = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4, Margin = new(-4) };
         foreach (var (id, name) in Wallpapers.All) foreach (var night in new[] { false, true })
         {
             if (!File.Exists(Wallpapers.File(id, night))) continue; var im = new Image { Stretch = Stretch.UniformToFill, Height = 70 }; Fill(im, Wallpapers.File(id, night), 180);
-            var b = Ui.Btn(new Border { Child = im, ClipToBounds = true }, () => { s.DayNight &= Wallpapers.Dark(DateTime.Now) == night; s.Save(); Wallpapers.Use(s, id, night); }, pad: new(3), name: $"{name}, {(night ? "night" : "day")}"); b.Margin = new(4); g.Children.Add(b);
+            var b = Ui.Btn(new Border { Child = im, ClipToBounds = true }, () => { s.DayNight &= Wallpapers.Dark(DateTime.Now) == night; s.Save(); Wallpapers.Use(s, id, night); changed(); }, pad: new(3), name: $"{name}, {(night ? "night" : "day")}"); b.Margin = new(4); g.Children.Add(b);
         }
         return g;
     }
@@ -97,7 +103,7 @@ static class Pickers
             var d = new Microsoft.Win32.OpenFolderDialog { Title = "Choose a folder to change" }; if (d.ShowDialog(owner) != true) return; var why = FolderLook.Problem(d.FolderName);
             note.Text = why ?? "Pick a look below."; folder = why == null ? d.FolderName : null; name.Text = why == null ? d.FolderName : "No folder chosen"; g.IsEnabled = why == null; g.Opacity = why == null ? 1 : .45;
         }, Theme.Soft);
-        var back = Ui.Btn("Put the old icon back", () => { if (folder == null) note.Text = "Choose the folder first."; else if (!FolderLook.CanUndo(folder)) note.Text = "Ledge has not changed this folder."; else Do(() => FolderLook.Undo(folder), "The old icon is back."); }, Theme.Soft);
+        var back = Ui.Btn("Put the old icon back", () => { if (folder == null) note.Text = "Choose the folder first."; else Do(() => { if (!FolderLook.CanUndo(folder)) throw new InvalidOperationException("Ledge has not changed this folder."); FolderLook.Undo(folder); }, "The old icon is back."); }, Theme.Soft);
         return Ui.Col(12, Ui.Row(8, pick, back), name, g, note);
     }
 }

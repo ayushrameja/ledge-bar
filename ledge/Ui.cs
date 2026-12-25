@@ -14,8 +14,13 @@ static class Ui
     public static T Skin<T>(T e) where T : FrameworkElement
     { foreach (var (n, b) in new[] { ("Bar", Theme.Bar), ("Ink", Theme.Ink), ("Accent", Theme.Accent), ("Soft", Theme.Soft), ("Hover", Theme.Hover) }) e.Resources[n] = b; return e; }
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-    public static TextBlock Text(string s, double size = 14, Brush? b = null, bool num = false, bool bold = false) => new()
-    { Text = s, FontSize = size, Foreground = b ?? Theme.Ink, FontFamily = num ? Theme.Num : Theme.Txt, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    /// <summary>The main screen in WPF units, at the scale this window has now. WPF's own figure keeps the scale the app started with.</summary>
+    public static Size Screen(Visual v) { var s = Native.Screen; var k = VisualTreeHelper.GetDpi(v).DpiScaleX; return new(s.R / k, s.B / k); }
+    public static TextBlock Text(string s, double size = 14, Brush? b = null, bool num = false, bool bold = false)
+    {
+        var t = new TextBlock { Text = s, FontSize = size, Foreground = b ?? Theme.Ink, FontFamily = num ? Theme.Num : Theme.Txt, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (num) Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular); return t; // digits of one width, so a running clock does not twitch
+    }
     public static TextBlock Glyph(string g, double size = 17) => new() { Text = g, FontFamily = Icons, FontSize = size, Foreground = Theme.Ink, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
     public static StackPanel Row(double gap, params UIElement?[] kids) => Stack(Orientation.Horizontal, gap, kids);
     public static StackPanel Col(double gap, params UIElement?[] kids) => Stack(Orientation.Vertical, gap, kids);
@@ -52,7 +57,7 @@ static class Ui
     }
     public static Slider Slider(double v, Action<double> changed, string name, double min = 0, double max = 100)
     {
-        var s = new Slider { Minimum = min, Maximum = max, Value = v, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center, FocusVisualStyle = Focus, Height = 24, Cursor = Cursors.Hand };
+        var s = new Slider { Minimum = min, Maximum = max, Value = v, SmallChange = 1, LargeChange = 10, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center, FocusVisualStyle = Focus, Height = 24, Cursor = Cursors.Hand };
         System.Windows.Automation.AutomationProperties.SetName(s, name);
         // A plain track: filled part in the accent colour, round handle.
         var xaml = "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Slider'><Grid Background='Transparent'><Border x:Name='bg' Height='6' CornerRadius='3' VerticalAlignment='Center'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge'><RepeatButton.Template><ControlTemplate><Grid Background='Transparent'><Border Height='6' CornerRadius='3' Background='{DynamicResource Accent}'/></Grid></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.IncreaseRepeatButton><RepeatButton Command='Slider.IncreaseLarge'><RepeatButton.Template><ControlTemplate><Grid Background='Transparent'><Border Height='6' CornerRadius='3' Background='{DynamicResource Soft}'/></Grid></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate><Ellipse Width='16' Height='16' Fill='{DynamicResource Accent}'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate>";
@@ -62,10 +67,10 @@ static class Ui
     public static void Style(Window w, bool noActivate = true)
     {
         var h = new WindowInteropHelper(w).EnsureHandle(); long x = Native.GetWindowLongPtr(h, -20);
-        Native.SetWindowLongPtr(h, -20, (IntPtr)(x | 0x80 | (noActivate ? 0x08000000 : 0)));
+        Native.SetWindowLongPtr(h, -20, (IntPtr)(x | 0x80L | (noActivate ? 0x08000000L : 0L)));
     }
     public static void Activatable(Window w, bool on)
-    { var h = new WindowInteropHelper(w).Handle; long x = Native.GetWindowLongPtr(h, -20); Native.SetWindowLongPtr(h, -20, (IntPtr)(on ? x & ~0x08000000L : x | 0x08000000)); }
+    { var h = new WindowInteropHelper(w).Handle; long x = Native.GetWindowLongPtr(h, -20); Native.SetWindowLongPtr(h, -20, (IntPtr)(on ? x & ~0x08000000L : x | 0x08000000L)); }
 }
 
 /// <summary>Draws the one shape that grows out of the bar, with curved shoulders where it meets the edge.</summary>
@@ -113,7 +118,7 @@ class SwellWindow : Window
     {
         Shape.Strip = s.Height; Shape.Top = s.Top; Shape.Island = s.Shape == BarShape.Islands; Shape.Gap = Shape.Island ? 8 : 0;
         host.VerticalAlignment = s.Top ? VerticalAlignment.Top : VerticalAlignment.Bottom; host.Margin = new(0, s.Top ? Shape.Gap : 0, 0, s.Top ? 0 : Shape.Gap);
-        Top = s.Top ? 0 : SystemParameters.PrimaryScreenHeight - Height; Shape.InvalidateVisual();
+        Top = s.Top ? 0 : Ui.Screen(this).Height - Height; Shape.InvalidateVisual();
     }
     public void Put(FrameworkElement? e, bool fade)
     {

@@ -3,7 +3,7 @@ using System.Windows.Interop;
 namespace Ledge;
 
 /// <summary>One icon another app keeps in the notification area.</summary>
-class TrayIcon { public IntPtr H; public uint Id, Msg, Version; public string Tip = ""; public ImageSource? Image; public bool Hidden; }
+class TrayIcon { public IntPtr H; public uint Id, Msg, Version; public Guid G; public string Tip = ""; public ImageSource? Image; public bool Hidden; }
 
 /// <summary>
 /// Receives tray icons itself. Apps look for a window called Shell_TrayWnd; Ledge offers one in front of Explorer's,
@@ -26,7 +26,7 @@ class TrayHost
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint pid);
 
     readonly List<TrayIcon> icons = new(); WndProc? proc; IntPtr hwnd;
-    public event Action? Changed;
+    public event Action? CloseAsked;
     public IEnumerable<TrayIcon> Icons { get { icons.RemoveAll(i => !Native.IsWindow(i.H)); return icons.Where(i => !i.Hidden && i.Image != null); } }
     public bool Running => hwnd != 0;
 
@@ -37,9 +37,9 @@ class TrayHost
         hwnd = CreateWindowEx(0x88, "Shell_TrayWnd", "", 0x80000000, 0, 0, 0, 0, 0, 0, inst, 0);
         if (hwnd == 0) { Log.Write("Tray icons unavailable, error " + Marshal.GetLastWin32Error()); return; }
         StayFirst(); Native.StepAside = back => { if (back) SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x13); else StayFirst(); };
-        // The message Explorer sends after a restart: every app adds its tray icon again, and this time Ledge hears it.
-        SendNotifyMessage(0xFFFF, Native.RegisterWindowMessage("TaskbarCreated"), 0, 0);
     }
+    /// <summary>Sends the message Explorer sends after a restart: every app adds its tray icon again, and this time Ledge hears it. Call it when nothing will step aside.</summary>
+    public void Ask() { if (hwnd != 0) SendNotifyMessage(0xFFFF, Native.RegisterWindowMessage("TaskbarCreated"), 0, 0); }
     public void Stop() { if (hwnd == 0) return; Native.StepAside = null; DestroyWindow(hwnd); UnregisterClass("Shell_TrayWnd", Native.GetModuleHandle(null)); hwnd = 0; icons.Clear(); }
     public void StayFirst() { if (hwnd != 0 && Native.FindWindow("Shell_TrayWnd", null) != hwnd) SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13); }
 
@@ -52,21 +52,25 @@ class TrayHost
             return mine ? 1 : r;
         }
         if (m is >= 0x400 and < 0xC000) { var real = WindowsTaskbar.Main; if (real != 0) { SendMessageTimeout(real, m, w, l, 2, 1000, out var r); return r; } }
+        if (m == 0x111) { Native.PostMessage(WindowsTaskbar.Main, m, w, l); return 0; } // such as another program's "minimise all windows"
+        if (m == 0x10) { CloseAsked?.Invoke(); return 0; } // a polite request to end Ledge, for example from taskkill
         return DefWindowProc(h, m, w, l);
     }
     unsafe bool Read(IntPtr p)
     {
         var b = (byte*)p; uint U(int at) => *(uint*)(b + at); if (U(0) != 0x34753423) return false;
-        uint what = U(4), id = U(16), flags = U(20); IntPtr h = (int)U(12); var i = icons.Find(x => x.H == h && x.Id == id);
-        if (what == 2) { if (i != null) { icons.Remove(i); Changed?.Invoke(); } return false; }
+        uint what = U(4), id = U(16), flags = U(20); IntPtr h = (int)U(12);
+        // An app may name its icon by a fixed code instead of by window and number, and may then leave those two empty.
+        var g = (flags & 0x20) != 0 ? *(Guid*)(b + 944) : default; var i = icons.Find(x => g != default ? x.G == g : x.H == h && x.Id == id) ?? (g != default && h != 0 ? icons.Find(x => x.G == default && x.H == h && x.Id == id) : null);
+        if (what == 2) { if (i != null) icons.Remove(i); return false; }
         if (what == 4) { if (i != null) i.Version = U(808); return false; }
         if (what > 1) return false;
-        bool fresh = i == null; if (i == null) { if (what == 1 && (flags & 2) == 0) return false; i = new() { H = h, Id = id }; icons.Add(i); }
+        if (i == null) { if (h == 0 || (what == 1 && (flags & 2) == 0)) return false; icons.RemoveAll(x => !Native.IsWindow(x.H)); icons.Add(i = new() { H = h, Id = id }); }
+        if (what == 0 && h != 0) { i.H = h; i.Id = id; } if (g != default) i.G = g;
         if ((flags & 1) != 0) i.Msg = U(24);
         if ((flags & 4) != 0) i.Tip = new string((char*)(b + 32), 0, 128).Split('\0')[0];
         if ((flags & 8) != 0 && (U(292) & 1) != 0) i.Hidden = (U(288) & 1) != 0;
         if ((flags & 2) != 0) i.Image = Copy((int)U(28));
-        if (fresh || (flags & 0xE) != 0) Changed?.Invoke();
         return what == 0;
     }
     static ImageSource? Copy(IntPtr icon)
@@ -102,7 +106,8 @@ class OwnIcon
     }
     IntPtr Hook(IntPtr h, int m, IntPtr w, IntPtr l, ref bool handled)
     {
-        if (m == created) Shell_NotifyIconW(0, ref d);
+        if (m == 0x10) { handled = true; win.Dispatcher.BeginInvoke(items[^1].run); } // asked to close: the last item is Quit
+        else if (m == created) Shell_NotifyIconW(0, ref d);
         else if (m == 0x8001 && (int)l == 0x202) items[0].run();
         else if (m == 0x8001 && (int)l == 0x205)
         {

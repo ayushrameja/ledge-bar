@@ -5,7 +5,7 @@ namespace Ledge;
 
 class SettingsWindow : Window
 {
-    readonly Settings s; readonly Bar bar; const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    readonly Settings s; readonly Bar bar; Action sync = () => { }; const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public SettingsWindow(Settings set, Bar b, Action quit)
     {
         s = set; bar = b; Title = "Ledge settings"; Width = 620; Height = 760; MinWidth = 520; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Theme.Bar; UseLayoutRounding = true; Icon = App.IconImage();
@@ -17,7 +17,7 @@ class SettingsWindow : Window
                 Pick("Colours", ["Wallpaper", "Monsoon", "Dusk", "Salt"], () => s.Colours, v => s.Colours = v),
                 Pick("Lettering", Theme.Letterings.Keys.ToArray(), () => s.Lettering, v => s.Lettering = v),
                 Line("Bar height", null, HeightSlider())),
-            Group("Wallpaper", Pickers.Wallpaper(s), Toggle("Day and night by the clock", "Night from 7 in the evening to 7 in the morning", () => s.DayNight, v => { s.DayNight = v; Wallpapers.Follow(s); }),
+            Group("Wallpaper", Pickers.Wallpaper(s, () => sync()), Toggle("Day and night by the clock", "Night from 7 in the evening to 7 in the morning", () => s.DayNight, v => { s.DayNight = v; Wallpapers.Follow(s); }),
                 Line("Your own wallpaper", "The one you had before trying these", Ui.Btn("Put it back", () => Wallpapers.PutBack(s), Theme.Soft))),
             Group("Folder looks", Pickers.Folders(this)),
             Group("In the bar",
@@ -42,7 +42,7 @@ class SettingsWindow : Window
     FrameworkElement Pick(string n, string[] opts, Func<string> get, Action<string> put)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal }; void Paint()
-        { row.Children.Clear(); foreach (var o in opts) { bool on = get() == o; var b = Ui.Btn(o, () => { put(o); Changed(); Paint(); }, on ? Theme.Accent : Theme.Soft, on ? Theme.Bar : null, pad: new(13, 7, 13, 7)); System.Windows.Automation.AutomationProperties.SetItemStatus(b, on ? "Selected" : ""); b.Margin = new(4, 0, 0, 0); row.Children.Add(b); } }
+        { bool held = row.IsKeyboardFocusWithin; row.Children.Clear(); foreach (var o in opts) { bool on = get() == o; var b = Ui.Btn(o, () => { put(o); Changed(); Paint(); }, on ? Theme.Accent : Theme.Soft, on ? Theme.Bar : null, pad: new(13, 7, 13, 7)); System.Windows.Automation.AutomationProperties.SetItemStatus(b, on ? "Selected" : ""); b.Margin = new(4, 0, 0, 0); row.Children.Add(b); if (on && held) { row.UpdateLayout(); b.Focus(); } } }
         Paint(); return Line(n, null, row);
     }
     static CheckBox Switch(string n, bool on)
@@ -50,7 +50,7 @@ class SettingsWindow : Window
         var x = "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='CheckBox'><Border x:Name='t' Width='44' Height='24' CornerRadius='12' Background='{DynamicResource Hover}'><Ellipse x:Name='k' Width='16' Height='16' Fill='{DynamicResource Ink}' HorizontalAlignment='Left' Margin='4,0'/></Border><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Setter TargetName='t' Property='Background' Value='{DynamicResource Accent}'/><Setter TargetName='k' Property='HorizontalAlignment' Value='Right'/><Setter TargetName='k' Property='Fill' Value='{DynamicResource Bar}'/></Trigger><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='t' Property='BorderBrush' Value='{DynamicResource Ink}'/><Setter TargetName='t' Property='BorderThickness' Value='2'/><Setter TargetName='k' Property='Margin' Value='2,0'/></Trigger></ControlTemplate.Triggers></ControlTemplate>";
         var c = new CheckBox { IsChecked = on, Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(x), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, FocusVisualStyle = null }; System.Windows.Automation.AutomationProperties.SetName(c, n); return Ui.Skin(c);
     }
-    FrameworkElement Toggle(string n, string? note, Func<bool> get, Action<bool> put) { var c = Switch(n, get()); c.Click += (_, _) => { put(c.IsChecked == true); Changed(); }; return Line(n, note, c); }
+    FrameworkElement Toggle(string n, string? note, Func<bool> get, Action<bool> put) { var c = Switch(n, get()); sync += () => c.IsChecked = get(); c.Click += (_, _) => { put(c.IsChecked == true); Changed(); }; return Line(n, note, c); }
     FrameworkElement Codes()
     {
         var c = Switch("Login codes", s.LoginCodes);

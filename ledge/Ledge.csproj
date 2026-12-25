@@ -28,6 +28,9 @@
     <Using Include="System.Windows.Media" />
     <PackageReference Include="System.Data.OleDb" Version="10.0.0" />
   </ItemGroup>
+  <!-- The guard is the same program under a second name, so ending "Ledge.exe" by name leaves it running to bring the taskbar back. -->
+  <Target Name="Guard" AfterTargets="Build"><Copy SourceFiles="$(OutDir)Ledge.exe" DestinationFiles="$(OutDir)LedgeGuard.exe" SkipUnchangedFiles="true" /></Target>
+  <Target Name="GuardPublish" AfterTargets="Publish"><Copy SourceFiles="$(PublishDir)Ledge.exe" DestinationFiles="$(PublishDir)LedgeGuard.exe" SkipUnchangedFiles="true" /></Target>
   <ItemGroup>
     <Content Include="..\wallpapers\*.jpg" Link="wallpapers\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\icons\*.ico" Link="icons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

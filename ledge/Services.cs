@@ -68,10 +68,12 @@ unsafe class Stats
     [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref Close c);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhOpenQueryW(string? s, IntPtr u, out IntPtr q);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhAddEnglishCounterW(IntPtr q, string p, IntPtr u, out IntPtr c);
+    [DllImport("pdh.dll")] static extern int PdhCloseQuery(IntPtr q);
     [DllImport("pdh.dll")] static extern int PdhCollectQueryData(IntPtr q);
     [DllImport("pdh.dll")] static extern int PdhGetFormattedCounterValue(IntPtr c, uint f, IntPtr t, out Value v);
-    uint card; IntPtr query, counter; bool tried;
-    public bool Gpu; public double VramUsed, VramTotal, RamUsed, RamTotal; public uint RamPct, Temp;
+    uint card; IntPtr query, counter; bool tried, had; int misses; DateTime again;
+    /// <summary>Gpu: there is a card to show. Known: the last reading worked.</summary>
+    public bool Gpu, Known; public double VramUsed, VramTotal, RamUsed, RamTotal; public uint RamPct, Temp;
 
     static bool Ask<T>(uint h, int type, ref T data) where T : unmanaged { fixed (T* p = &data) { var q = new Query { H = h, Type = type, Data = p, Size = (uint)sizeof(T) }; return D3DKMTQueryAdapterInfo(ref q) == 0; } }
     /// <summary>Finds the card with the most memory of its own. Only runs when a graphics reading is shown.</summary>
@@ -89,7 +91,7 @@ unsafe class Stats
             }
             if (most < 256UL << 20) return; card = best.H; VramTotal = most / G;
             Gpu = PdhOpenQueryW(null, 0, out query) == 0 && PdhAddEnglishCounterW(query, $@"\GPU Adapter Memory(luid_0x{best.High:X8}_0x{best.Low:X8}_phys_0)\Dedicated Usage", 0, out counter) == 0;
-            if (!Gpu) Log.Write("Graphics memory reading unavailable.");
+            if (Gpu) had = true; else if (!had) Log.Write("Graphics memory reading unavailable.");
         }
         catch (Exception x) { Log.Write("Graphics readings: " + x.Message); }
     }
@@ -98,8 +100,13 @@ unsafe class Stats
     {
         var m = new Native.MEMORYSTATUSEX { len = (uint)Marshal.SizeOf<Native.MEMORYSTATUSEX>() };
         if (Native.GlobalMemoryStatusEx(ref m)) { RamPct = m.load; RamTotal = m.total / G; RamUsed = (m.total - m.avail) / G; }
-        if (!Gpu) return;
-        if (PdhCollectQueryData(query) == 0 && PdhGetFormattedCounterValue(counter, 0x400, 0, out var v) == 0) VramUsed = v.Large / G;
+        if (!had) return;
+        if (PdhCollectQueryData(query) == 0 && PdhGetFormattedCounterValue(counter, 0x400, 0, out var v) == 0) { VramUsed = v.Large / G; Known = true; misses = 0; }
+        else if (++misses >= 5) // a new graphics driver gives the card a new number, so look for it again
+        {
+            Known = false; if (DateTime.Now < again) return; again = DateTime.Now.AddSeconds(30);
+            if (query != 0) PdhCloseQuery(query); query = 0; var c = new Close { H = card }; if (card != 0) D3DKMTCloseAdapter(ref c); card = 0; tried = false; UseGpu(); Gpu = true; return;
+        }
         var p = new Perf(); if (Ask(card, 62, ref p)) Temp = (p.Temperature + 5) / 10;
     }
 }
@@ -108,7 +115,7 @@ unsafe class Stats
 class Renders(Settings set)
 {
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
-    string? id; DateTime start; double typical; bool busy; DateTime next;
+    string? id; DateTime start; double typical; bool busy, old; DateTime next;
     public bool Running; public int Waiting;
     public TimeSpan Elapsed => Running ? DateTime.Now - start : TimeSpan.Zero;
     /// <summary>0 to 97, or -1 when there are no past renders to compare with.</summary>
@@ -127,15 +134,29 @@ class Renders(Settings set)
         if (busy || DateTime.Now < next) return; busy = true;
         try
         {
-            using var q = JsonDocument.Parse(await http.GetStringAsync(set.RenderUrl + "/queue"));
-            var run = q.RootElement.GetProperty("queue_running"); Waiting = q.RootElement.GetProperty("queue_pending").GetArrayLength();
-            if (run.GetArrayLength() == 0) { Running = false; id = null; next = DateTime.Now.AddSeconds(3); return; }
-            var now = run[0][1].GetString();
+            (var now, Waiting) = await Queue(); if (now == null) { Running = false; id = null; next = DateTime.Now.AddSeconds(3); return; }
             if (now != id) { bool wasIdle = id == null; id = now; start = DateTime.Now; await Begin(now, wasIdle); }
             Running = true; next = DateTime.Now.AddSeconds(3);
         }
         catch { Running = false; id = null; Waiting = 0; next = DateTime.Now.AddSeconds(8); }
         finally { busy = false; }
+    }
+    /// <summary>The running job and how many wait. The short job list is tried first, because /queue sends every waiting job's whole workflow along.</summary>
+    async Task<(string? id, int waiting)> Queue()
+    {
+        if (!old)
+        {
+            using var r = await http.GetAsync(set.RenderUrl + "/api/jobs?status=in_progress,pending");
+            if (r.StatusCode == System.Net.HttpStatusCode.NotFound) old = true; // an older ComfyUI
+            else
+            {
+                r.EnsureSuccessStatusCode(); using var j = JsonDocument.Parse(await r.Content.ReadAsStringAsync()); string? run = null; int wait = 0;
+                foreach (var x in j.RootElement.GetProperty("jobs").EnumerateArray()) switch (x.GetProperty("status").GetString()) { case "in_progress": run ??= x.GetProperty("id").GetString(); break; case "pending": wait++; break; }
+                return (run, wait);
+            }
+        }
+        using var q = JsonDocument.Parse(await http.GetStringAsync(set.RenderUrl + "/queue")); var now = q.RootElement.GetProperty("queue_running");
+        return (now.GetArrayLength() == 0 ? null : now[0][1].GetString(), q.RootElement.GetProperty("queue_pending").GetArrayLength());
     }
     async Task Begin(string? job, bool wasIdle)
     {
@@ -207,7 +228,7 @@ class LoginCodes
             if (l.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed) { stopped = true; Log.Write("Login codes: Windows has not allowed notification access."); return; }
             foreach (var n in await l.GetNotificationsAsync(NotificationKinds.Toast))
             {
-                if (!seen.Add(n.Id) || !primed) continue;
+                if (!seen.Add(n.Id) || !primed || DateTimeOffset.Now - n.CreationTime > TimeSpan.FromMinutes(2)) continue; // old ones wait in the list after a game
                 var b = n.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric); if (b == null) continue;
                 if (Find(string.Join(" ", b.GetTextElements().Select(t => t.Text))) is { } c) { Code = c; At = DateTime.Now; }
             }
