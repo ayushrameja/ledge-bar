@@ -15,10 +15,24 @@ A light, single-bar replacement for the Windows 11 taskbar. The middle of the ba
 - **Tray icons** from your other apps, in their own panel.
 - **Quick controls** for Wi-Fi, Bluetooth, volume and monitor brightness.
 - **Memory and graphics readings** on NVIDIA, AMD and Intel, read from Windows itself.
-- **Colours from your wallpaper**, or one of three palettes.
+- **Colours from your wallpaper**, or one of three palettes, and four lettering styles.
+- **Ten 4K wallpapers**: five places, each by day and by night. They can swap by the clock.
+- **Folder looks**: twenty folder icons you can put on any folder in File Explorer, and take off again.
 - **Gets out of the way** in full-screen games and videos, and removes its keyboard shortcuts while hidden.
 
 ![A song in the Islands shape](docs/f-song.png)
+
+## Wallpapers
+
+A stepwell, salt pans, a jaali screen, the sea through monsoon glass, and folded hills. Every one is drawn by a short program (`wallpapers/draw.py`), with no photos and no AI-generated images.
+
+![The ten wallpapers](docs/wallpapers.jpg)
+
+## Folder icons
+
+![Twenty folder icons](docs/icons.png)
+
+Ledge sets these through the folder setting Windows already has for custom icons. It remembers what was there before, and leaves Windows and program folders alone.
 
 ## How light is it?
 
@@ -27,6 +41,8 @@ A light, single-bar replacement for the Windows 11 taskbar. The middle of the ba
 | Private memory, main app | 155 MB | 56 MB |
 | Private memory, safety helper | 8 MB | 8 MB |
 | Processor, sitting idle | 3.9% of one core | 0.9% of one core |
+
+Opening settings and trying wallpapers takes the main app to about 72 MB.
 
 These are single short samples (12 seconds before, 20 seconds after) on one Windows 11 desktop at 2560x1440. They show progress between versions. They are not a comparison with other apps, which have not been measured here.
 
@@ -77,4 +93,5 @@ More than one monitor, display scaling other than 100%, sleep and resume, and ga
 |---|---|
 | `ledge/` | The app: C# and WPF |
 | `ledge-tests/` | Automatic checks and state pictures |
+| `wallpapers/`, `icons/` | The pictures and the programs that draw them |
 | `docs/design.html` | The original clickable design |

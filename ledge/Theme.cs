@@ -6,7 +6,11 @@ namespace Ledge;
 static class Theme
 {
     public static readonly SolidColorBrush Bar = new(), Ink = new(), Accent = new(), Soft = new(), Dim = new(), Hover = new();
-    public static readonly FontFamily Num = new("Bahnschrift, Segoe UI"), Txt = new("Segoe UI Variable Text, Segoe UI");
+    public static readonly Dictionary<string, string> Letterings = new() { ["Ledge"] = "Bahnschrift, Segoe UI", ["Soft"] = "Segoe UI Variable Display, Segoe UI", ["Classic"] = "Sitka Heading, Georgia", ["Typed"] = "Cascadia Mono, Consolas" };
+    /// <summary>Used for the time, numbers and headings. Each choice comes with Windows 11.</summary>
+    public static FontFamily Num { get; private set; } = new(Letterings["Ledge"]);
+    public static void Letters(string name) => Num = new(Letterings.GetValueOrDefault(name, Letterings["Ledge"]));
+    public static readonly FontFamily Txt = new("Segoe UI Variable Text, Segoe UI");
     public static readonly Dictionary<string, (string bar, string ink, string accent)> Presets = new()
     { ["Monsoon"] = ("#12302c", "#e8f0e8", "#f0c35a"), ["Dusk"] = ("#231a36", "#f5eaf0", "#ffad8a"), ["Salt"] = ("#eef4f8", "#17303f", "#0f6c9c") };
 

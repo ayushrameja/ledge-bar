@@ -9,6 +9,10 @@ class Settings
     public BarShape Shape { get; set; } = BarShape.Swell;
     public bool Top { get; set; }
     public string Colours { get; set; } = "Wallpaper";
+    public string Lettering { get; set; } = "Ledge";
+    /// <summary>Swap Ledge's own wallpapers between day and night by the clock.</summary>
+    public bool DayNight { get; set; }
+    public string OldWallpaper { get; set; } = "";
     public double Height { get; set; } = 48;
     public bool ShowVram { get; set; } = true;
     public bool ShowRam { get; set; } = true;

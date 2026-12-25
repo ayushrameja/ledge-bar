@@ -28,4 +28,8 @@
     <Using Include="System.Windows.Media" />
     <PackageReference Include="System.Data.OleDb" Version="10.0.0" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\wallpapers\*.jpg" Link="wallpapers\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\icons\*.ico" Link="icons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

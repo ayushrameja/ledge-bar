@@ -6,3 +6,4 @@ shots/
 .vs/
 ledge.settings.json*
 ledge.log
+ledge.folders.json

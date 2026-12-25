@@ -20,7 +20,7 @@ static class App
         System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; app.DispatcherUnhandledException += (_, e) => { Log.Write("Error: " + e.Exception); e.Handled = true; };
         SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(app.Dispatcher)); // so updates started before Run() come back to this thread
-        set = Settings.Load(); Theme.Apply(set.Colours, false);
+        set = Settings.Load(); Theme.Letters(set.Lettering); Theme.Apply(set.Colours, false);
         if (Settings.FirstRun) { set.Top = WindowsTaskbar.Edge() == 1; set.Save(); }
         bar = new Bar(set) { OpenSettings = OpenSettings, Quit = Quit }; Search.OpenSettings += OpenSettings;
         app.SessionEnding += (_, _) => bar.Stop();

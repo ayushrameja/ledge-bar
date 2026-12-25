@@ -1,0 +1,103 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows.Media.Imaging;
+namespace Ledge;
+
+/// <summary>The wallpapers that come with Ledge, each with a day and a night version.</summary>
+static class Wallpapers
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] static extern bool Set(uint a, uint b, string path, uint f);
+    public static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "wallpapers");
+    public static readonly (string id, string name)[] All = [("stepwell", "Stepwell"), ("saltpans", "Salt pans"), ("jaali", "Jaali"), ("monsoon", "Monsoon glass"), ("hills", "Hills")];
+    public static string File(string id, bool night) => Path.Combine(Folder, $"{id}-{(night ? "night" : "day")}.jpg");
+    public static string Current => Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", null) as string ?? "";
+    public static bool Ours(string path) => path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase);
+    public static bool Dark(DateTime t) => t.Hour is < 7 or >= 19;
+
+    public static void Use(Settings s, string id, bool night)
+    {
+        var f = File(id, night); if (!System.IO.File.Exists(f)) { Log.Write("Wallpaper missing: " + f); return; }
+        var now = Current; if (now != "" && !Ours(now)) { s.OldWallpaper = now; s.Save(); }
+        Set(20, 0, f, 3);
+    }
+    public static void PutBack(Settings s) { if (System.IO.File.Exists(s.OldWallpaper)) Set(20, 0, s.OldWallpaper, 3); }
+    /// <summary>Swaps day and night by the clock, and only while one of Ledge's own pictures is showing.</summary>
+    public static void Follow(Settings s)
+    {
+        if (!s.DayNight) return; var now = Current; if (!Ours(now)) return;
+        var id = Path.GetFileNameWithoutExtension(now).Split('-')[0]; var want = File(id, Dark(DateTime.Now)); if (!want.Equals(now, StringComparison.OrdinalIgnoreCase)) Use(s, id, Dark(DateTime.Now));
+    }
+}
+
+/// <summary>Gives a folder its own icon through the setting Windows keeps for that (desktop.ini), and can put the old one back.</summary>
+static class FolderLook
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Custom { public int size; public uint mask; public IntPtr view, template; public uint c1; public IntPtr version, tip; public uint c2; public IntPtr clsid; public uint flags; public IntPtr icon; public uint iconLen; public int index; public IntPtr logo; public uint c3; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHGetSetFolderCustomSettings(ref Custom c, string path, uint rw);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string a, IntPtr b);
+    static readonly string Store = Path.Combine(AppContext.BaseDirectory, "ledge.folders.json");
+    record Old(string? Icon, int Index);
+    static Dictionary<string, Old> Saved() { try { return JsonSerializer.Deserialize<Dictionary<string, Old>>(File.ReadAllText(Store)) ?? new(); } catch { return new(); } }
+    static void Save(Dictionary<string, Old> d) => File.WriteAllText(Store, JsonSerializer.Serialize(d));
+
+    public static readonly string Icons = Path.Combine(AppContext.BaseDirectory, "icons");
+    public static string? Problem(string folder)
+    {
+        var f = Path.GetFullPath(folder).TrimEnd('\\'); var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (f.Length <= 2) return "A whole drive can’t have a folder icon.";
+        if (f.StartsWith(win, StringComparison.OrdinalIgnoreCase) || f.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase)) return "Folders that belong to Windows or to programs are left alone.";
+        return Directory.Exists(f) ? null : "That folder is not there any more.";
+    }
+    public static (string? icon, int index) Read(string folder)
+    {
+        var p = Marshal.AllocHGlobal(1040); try { Marshal.WriteInt16(p, 0); var c = new Custom { size = Marshal.SizeOf<Custom>(), mask = 0x10, icon = p, iconLen = 520 }; if (SHGetSetFolderCustomSettings(ref c, folder, 1) < 0) return (null, 0); var s = Marshal.PtrToStringUni(p); return (string.IsNullOrEmpty(s) ? null : s, c.index); } finally { Marshal.FreeHGlobal(p); }
+    }
+    static void Write(string folder, string? icon, int index)
+    {
+        var p = icon == null ? 0 : Marshal.StringToHGlobalUni(icon);
+        try { var c = new Custom { size = Marshal.SizeOf<Custom>(), mask = 0x10, icon = p, iconLen = 0, index = index }; Marshal.ThrowExceptionForHR(SHGetSetFolderCustomSettings(ref c, folder, 2)); } finally { if (p != 0) Marshal.FreeHGlobal(p); }
+        SHChangeNotify(0x1000, 5, folder, 0); SHChangeNotify(0x2000, 5, folder, 0); if (Path.GetDirectoryName(folder) is { } up) SHChangeNotify(0x1000, 5, up, 0);
+    }
+    public static void Apply(string folder, string icon)
+    {
+        folder = Path.GetFullPath(folder); if (Problem(folder) is { } why) throw new InvalidOperationException(why);
+        var d = Saved(); if (!d.ContainsKey(folder)) { var (i, n) = Read(folder); d[folder] = new(i, n); Save(d); }
+        Write(folder, icon, 0);
+    }
+    public static bool CanUndo(string folder) => Saved().ContainsKey(Path.GetFullPath(folder));
+    public static void Undo(string folder) { folder = Path.GetFullPath(folder); var d = Saved(); if (!d.TryGetValue(folder, out var o)) return; Write(folder, o.Icon, o.Index); d.Remove(folder); Save(d); }
+}
+
+/// <summary>Two small pickers that live in the settings window.</summary>
+static class Pickers
+{
+    static async void Fill(Image im, string file, int width)
+    { try { im.Source = await Task.Run(() => { var b = new BitmapImage(); b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.DecodePixelWidth = width; b.UriSource = new Uri(file); b.EndInit(); b.Freeze(); return b; }); } catch (Exception e) { Log.Write("Preview: " + e.Message); } }
+
+    public static FrameworkElement Wallpaper(Settings s)
+    {
+        var g = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4, Margin = new(-4) };
+        foreach (var (id, name) in Wallpapers.All) foreach (var night in new[] { false, true })
+        {
+            if (!File.Exists(Wallpapers.File(id, night))) continue; var im = new Image { Stretch = Stretch.UniformToFill, Height = 70 }; Fill(im, Wallpapers.File(id, night), 180);
+            var b = Ui.Btn(new Border { Child = im, ClipToBounds = true }, () => { s.DayNight &= Wallpapers.Dark(DateTime.Now) == night; s.Save(); Wallpapers.Use(s, id, night); }, pad: new(3), name: $"{name}, {(night ? "night" : "day")}"); b.Margin = new(4); g.Children.Add(b);
+        }
+        return g;
+    }
+    public static FrameworkElement Folders(Window owner)
+    {
+        string? folder = null; var name = Ui.Text("No folder chosen", 14, Theme.Dim); var note = Ui.Text("", 13, Theme.Dim); note.TextWrapping = TextWrapping.Wrap; var g = new WrapPanel { Margin = new(-3), IsEnabled = false, Opacity = .45 };
+        void Do(Action a, string done) { try { a(); note.Text = done; } catch (Exception e) { note.Text = e.Message; Log.Write("Folder look: " + e.Message); } }
+        foreach (var f in Directory.Exists(FolderLook.Icons) ? Directory.GetFiles(FolderLook.Icons, "*.ico").Order().ToArray() : [])
+        {
+            var im = new Image { Width = 44, Height = 44, Source = Native.Icon(f, 48) }; var n = Path.GetFileNameWithoutExtension(f); var b = Ui.Btn(im, () => { if (folder != null) Do(() => FolderLook.Apply(folder, f), "Done. Explorer can take a moment to show it."); }, pad: new(6), name: char.ToUpper(n[0]) + n[1..]); b.Margin = new(3); g.Children.Add(b);
+        }
+        var pick = Ui.Btn("Choose a folder", () =>
+        {
+            var d = new Microsoft.Win32.OpenFolderDialog { Title = "Choose a folder to change" }; if (d.ShowDialog(owner) != true) return; var why = FolderLook.Problem(d.FolderName);
+            note.Text = why ?? "Pick a look below."; folder = why == null ? d.FolderName : null; name.Text = why == null ? d.FolderName : "No folder chosen"; g.IsEnabled = why == null; g.Opacity = why == null ? 1 : .45;
+        }, Theme.Soft);
+        var back = Ui.Btn("Put the old icon back", () => { if (folder == null) note.Text = "Choose the folder first."; else if (!FolderLook.CanUndo(folder)) note.Text = "Ledge has not changed this folder."; else Do(() => FolderLook.Undo(folder), "The old icon is back."); }, Theme.Soft);
+        return Ui.Col(12, Ui.Row(8, pick, back), name, g, note);
+    }
+}

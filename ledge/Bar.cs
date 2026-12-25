@@ -104,7 +104,7 @@ class Bar
         edge.VerticalAlignment = set.Top ? VerticalAlignment.Bottom : VerticalAlignment.Top; edge.Visibility = isl ? Visibility.Collapsed : Visibility.Visible;
         swell.Left = (sw - swell.Width) / 2; swell.Place(set); side.Left = sw - side.Width + (isl ? 20 : 6); side.Place(set);
         keys.Win = set.WinKey; keys.AltTab = set.AltTab; if (!hidden && (set.WinKey || set.AltTab)) keys.Start(); else keys.Stop();
-        Theme.Apply(set.Colours); Reserve(); CheckSpace(); appsKey = ""; restKey = ""; BuildRight(); Close(); Tick();
+        Theme.Letters(set.Lettering); Theme.Apply(set.Colours); Reserve(); CheckSpace(); appsKey = ""; restKey = ""; BuildRight(); Close(); Tick();
     }
     public async Task<bool> UseCodes(bool on) { if (on && !await LoginCodes.Allow()) return false; codes.Reset(); return true; }
 
@@ -125,6 +125,7 @@ class Bar
             beat++; Remember(Native.GetForegroundWindow());
             // Windows says when an app opens or closes, so the full list is only a slow safety check here.
             if (beat % 3 == 1 || windowsChanged) CheckSpace(); if (beat % 10 == 1 || windowsChanged) { windowsChanged = false; BuildApps(); }
+            if (beat % 60 == 5) Wallpapers.Follow(set);
             if (beat % 2 == 1 || panel is "pc" or "render") stats.Poll();
             Refresh();
             var jobs = new List<Task>(); if (set.Song && (beat % 2 == 1 || panel == "music")) jobs.Add(media.Poll()); if (set.Render) jobs.Add(video.Poll()); if (set.LoginCodes) jobs.Add(codes.Poll());
