@@ -13,9 +13,9 @@ EYE, TARGET, LENS = (-3.6, -11.5, 5.2), (.4, 2, 1.1), 32      # the camera
 
 # ---------- the picture in numbers ----------
 # ground  colours of the land: low down in the mist, higher up, on the crest, and the heights in the world between which the first turns into the second; then how velvety and how grainy it is
-# cover   what lies on it, colour and amount: dry earth in broad patches, bare soil on the spurs, damp growth in the hollows, dark tufts, bare rock and its cracks, the path
+# cover   what lies on it, colour and amount: dry earth in broad patches, bare soil on the spurs, damp growth in the hollows, dark tufts, bare rock and its cracks, the path (also how ragged its edge is, how fine the worn and the overgrown places on it are, and how much of it is left where it is overgrown)
 # grass   dark to pale blades; how much their colour varies over broad areas, over small ones, from plant to plant, inside a plant, from blade to blade; where tussocks grow (more for lower numbers)
-#         root: light left at the foot of a blade, shine: its gloss, calm: how far it takes the light like the slope below it instead of like a blade, short: how much of it is trodden down beside the path
+#         root: light left at the foot of a blade, shine: its gloss, calm: how far it takes the light like the slope below it instead of like a blade, short: how much of it is trodden down beside the path far away, where long grass would hide it
 # hut     boards, roof and stone, each light and dark; the colour of the lamp, how bright the window is, its light on the ground, the size and strength of the glow round it
 # mist    low: how thick it lies in the valley, base: how high, fall: how fast it thins upwards, waves and billows: height, fineness and place of its large and small swells, form: which billows,
 #         rise and soften: how much higher and softer it gets with distance, thin: what is left of it high up, far: the same in the distance, soot: light it swallows, glow: light it gives off
@@ -23,7 +23,7 @@ EYE, TARGET, LENS = (-3.6, -11.5, 5.2), (.4, 2, 1.1), 32      # the camera
 # lens    graduated filters: colour on the left edge and how far it reaches, on the top edge, in the lower left corner, in the lower right corner; then exposure and contrast
 DAY = dict(
     ground=("#d5d8d8", "#1b383b", "#62735a", (.25, .8)), velvet=.15, grain=.3,
-    earth=("#8b8a72", .35), soil=("#a39c80", .6), damp=("#2f4438", .5), tufts=.4, cliff=("#66665d", "#3f413b", .85), track=("#aca28a", .75),
+    earth=("#8b8a72", .35), soil=("#a39c80", .6), damp=("#2f4438", .5), tufts=.4, cliff=("#66665d", "#3f413b", .85), track=("#aca28a", .75, .016, 4, .5),
     grass=("#33483a", "#4d6249", "#6d7a5b", "#9a9773"), vary=(.17, .1, .12, .06, .1), tussocks=(-.6, 1.4), root=.45, shine=.15, calm=0., short=0.,
     boards=("#4a4036", "#2f2923"), roof=("#47433d", "#34312d"), stone=("#7d796f", "#55534c"), lamp="#ffa552", window=0., spill=0., halo=(.06, 0.),
     low=.6, base=.66, fall=.37, waves=(2.3, .36, (4, 11, 0)), billows=(1.25, .95), form=1.3, rise=.6, soften=2., thin=.0015, far=.026, soot=0., glow=(.11, "#bcd8ea"), mist="#ffffff", forward=.4,
@@ -31,7 +31,7 @@ DAY = dict(
     left=(.60, .655, .69), top=(.62, .665, .7), foot=(.42, .46, .5), corner=1., film=(.58, "AgX - Very High Contrast"))
 NIGHT = dict(DAY,
     ground=("#2b3a46", "#1b383b", "#3f4a42", (.25, .8)), velvet=.1, grain=.28,
-    earth=("#53564b", .35), soil=("#5b5c51", .6), damp=("#26332f", .5), cliff=("#29332e", "#1c2421", .85), track=("#74756c", .85),
+    earth=("#53564b", .35), soil=("#5b5c51", .6), damp=("#26332f", .5), cliff=("#29332e", "#1c2421", .85), track=("#6f6e64", .85, .026, 15, .2),
     grass=("#26342f", "#3a4a40", "#545e50", "#7b7c69"), vary=(.24, .12, .05, .03, .05), tussocks=(0., 1.6), root=.75, shine=0., calm=.8, short=.6,
     roof=("#3c4a48", "#2c3837"), lamp="#ffa040", window=8., spill=.15, halo=(.06, .1),
     low=1.3, base=1.05, fall=.22, waves=(.95, .2, (7, 3, 1)), billows=(.9, .7), form=2.9, far=.034, soot=.8, glow=(0., "#bcd8ea"), mist="#cbe0ea", forward=.55,
@@ -94,6 +94,15 @@ def land(x, y, z, mat, at, turn=0., maps={}):
     for axis in (0, 1): low = np.min([np.roll(low, k, axis) for k in range(-n, n + 1)], 0)
     sheet = surface(lambda U, V: np.broadcast_arrays(x[None, ::n], y[::n, None], low[::n, ::n] - .005), len(x[::n]), len(y[::n]), mat=mat, name="land")
     for o in (ground, sheet): o.location = at; o.rotation_euler[2] = turn
+def worn_round(s=.01, reach=12):
+    """The land for the night. By moonlight the edges that were cut for the path would shine like a kerb, so the ground is worn round there: blurred on the path, less and less beside it.
+    Feet have left the tread uneven, which breaks up the light on it."""
+    x, y, z, path = (LAND[k] for k in ("x", "y", "z", "path")); soft = z; steps = range(-reach, reach + 1)
+    for axis, at in ((0, y[:, None]), (1, x[None])):  # every point takes from its neighbours, the more the nearer they are
+        w = [np.exp(-.5 * ((np.roll(at, k, axis) - at) / s) ** 2) * np.roll(np.gradient(at, axis=axis), k, axis) for k in steps]
+        soft = sum((v / sum(w)).astype(np.float32) * np.roll(soft, k, axis) for k, v in zip(steps, w))
+    z = z + (1 - smooth(path, .03, .09)) * (soft - z); j, i = np.nonzero(path < .02)
+    z[j, i] += .0022 * fbm(x[i] * 32, y[j] * 32, octaves=3, seed=14) * (1 - smooth(path[j, i], .008, .02)); return z
 def bare_ground(p):
     """Plain ground: pale at its feet, so that the mist over them stays clean, dark higher up, lighter on the crest."""
     low, high, crest, (a, b) = p["ground"]; m = principled(high, rough=.95, spec=.12, sheen=p["velvet"], sheen_rough=.5)
@@ -103,7 +112,7 @@ def cover(m, p):
     # hollow is above 0 on spurs, below 0 in hollows
     b, tree = shader(m); k = Kit(tree); step, noise, times, less = k.step, k.noise, k.times, lambda a, b: k.calc('SUBTRACT', a, b); plain = b.inputs["Base Color"].links[0].from_socket
     rock, hollow = k.read("rock"), k.read("hollow")
-    (earth, much_earth), (soil, much_soil), (damp, much_damp), (cliff, crack, much_rock), (track, worn), tufts = (p[q] for q in ("earth", "soil", "damp", "cliff", "track", "tufts"))
+    (earth, much_earth), (soil, much_soil), (damp, much_damp), (cliff, crack, much_rock), (track, worn, ragged, fine, least), tufts = (p[q] for q in ("earth", "soil", "damp", "cliff", "track", "tufts"))
     c = k.mix(times(step(noise(1.1, 7, .62, .4), .42, .62), much_earth), plain, earth)                       # broad patches of dry and green
     c = k.mix(times(step(hollow, -.05, -.8), much_damp), c, damp)
     c = k.mix(times(step(noise(30, 6, .72), .38, .66), tufts), c, damp)                                      # tufts, and single plants that are seen only close up
@@ -111,7 +120,7 @@ def cover(m, p):
     c = k.mix(times(step(hollow, 0., .7), step(noise(9, 8, .7, .6), .47, .56), much_soil), c, soil)          # soil shows on the spurs, with a crisp edge
     c = k.mix(times(step(less(rock, times(noise(40, 7, .65), .7)), -.12, .16), much_rock), c, cliff)         # rock, and dark cracks between its beds
     c = k.mix(times(step(rock, .2, .7), step(noise(1, 7, .7, .35, (6, 6, 48)), .46, .62), much_rock), c, crack)
-    c = k.mix(times(step(less(k.read("path"), times(noise(24, 5), .016)), .0035, -.0035), step(noise(4, 6), .4, .56, .5, 1.), worn), c, track)
+    c = k.mix(times(step(less(k.read("path"), times(noise(24, 5), ragged)), .0035, -.0035), step(noise(fine, 6), .4, .56, least, 1.), worn), c, track)
     dry = step(k.height(), .7, 1.35); k.put(b.inputs["Base Color"], k.mix(dry, plain, c))                    # where thin mist covers it the ground stays plain
     # beds and joints shape the rock too
     stony = step(rock, .15, .5); k.put(bump(m, 1, 0, .025, 8, (6, 6, 48)).inputs["Strength"], stony); k.put(bump(m, 24, 0, .016, 0, (1, 1, .45), "voronoi").inputs["Strength"], times(stony, .7))
@@ -136,6 +145,7 @@ def grass(p, blades=1700000, tussocks=45000, strands=26, seed=4):
     slope_x, slope_y = np.gradient(z, x, axis=1), np.gradient(z, y, axis=0); hx, hy, _ = LAND["hut"]; size = np.outer(np.gradient(y), np.gradient(x)) / np.maximum(away, 3) ** 2 * seen * (z > .7)
     grow = (1 - .82 * smooth(rock + .12 * fbm(X * 14, Y * 14, octaves=3, seed=10), .14, .45)) * (1 - .7 * smooth(np.hypot(slope_x, slope_y), 2., 3.2))
     grow = grow * smooth(np.hypot(X - hx, Y - hy), .1, .2) * smooth(path + .003 * fbm(X * 9, Y * 9, octaves=3, seed=9), .005, .013)
+    z = LAND["worn"]; slope_x, slope_y = np.gradient(z, x, axis=1), np.gradient(z, y, axis=0)  # what they stand on
     def sow(n, grow):
         """n places for plants: row and column of the nearest point of the land, and the exact spot."""
         c = np.cumsum((size * grow).ravel().astype(np.float64)); i = np.searchsorted(c, r.uniform(0, c[-1], n)); j, i = np.divmod(np.minimum(i, z.size - 1), len(x))
@@ -162,7 +172,7 @@ def grass(p, blades=1700000, tussocks=45000, strands=26, seed=4):
             (c.attributes.get(name_) or c.attributes.new(name_, kind, where)).data.foreach_set(how, v.astype(np.float32).ravel())
         c.materials.append(m); o = bpy.data.objects.new(name, c); bpy.context.collection.objects.link(o); o.location = AT; o.rotation_euler[2] = TURN
     broad, small, each, inside, blade = p["vary"]; tone = lambda j, i, x, y: .5 + broad * patch(x, y, 1.1, 1) + small * patch(x, y, 7., 2) + .12 * hollow[j, i]
-    trodden = lambda j, i: 1 - p["short"] * (1 - smooth(path[j, i], .01, .06))
+    trodden = lambda j, i: 1 - p["short"] * (1 - smooth(path[j, i], .01, .06)) * smooth(away[j, i], 6.5, 9.5)
     # the sward
     j, i, u, v = sow(blades, grow); n = blades; long_ = .0062 * np.clip(away[j, i] / 7, .8, 2.2) ** .5 * np.exp(r.normal(0, .3, n)) * (.8 + .3 * smooth(patch(u, v, 5., 3), -1, 1.5)) * trodden(j, i)
     lean = r.normal(0, .5, (n, 2)) + [.25, -.1]; plant("sward", j, i, u, v, long_, lean, tone(j, i, u, v) + r.normal(0, blade, n))
@@ -225,15 +235,19 @@ def mist(p):
     glow, colour = p["glow"]
     if glow: out = k.node("AddShader", {0: out, 1: k.node("Emission", {0: colour, 1: times(thick, glow)}).outputs[0]}).outputs[0]
     k.node("OutputMaterial", {"Volume": out}); m.cycles.volume_step_rate = .2; o.data.materials.append(m)
+def unseen(corners, faces):
+    """A sheet that is never seen, it only throws its shadow."""
+    m = bpy.data.meshes.new("shade"); m.from_pydata(corners, [], faces); o = bpy.data.objects.new("shade", m); bpy.context.collection.objects.link(o)
+    for k in ("camera", "diffuse", "glossy", "transmission", "volume_scatter"): setattr(o, "visible_" + k, False)
+def shade_tuft(way, at=(.12, -7.9, 2.23), half=.3):
+    """In the black lower right corner the moon would still reach one tuft of grass, and the eye would go there. A small sheet just above it, square to the light, keeps it dark."""
+    way = Vector(way).normalized(); turn = way.to_track_quat('Z', 'Y'); unseen([Vector(at) - .4 * way + turn @ Vector((a * half, b * half, 0)) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [(0, 1, 2, 3)])
 def shade_hill(way):
-    """The hill outside the picture: an upright sheet with a rough upper edge that is never seen, it only throws its shadow."""
+    """The hill outside the picture: an upright sheet with a rough upper edge."""
     way = np.array(way); run = np.hypot(*way[:2]); e = way[:2] / run; fall = -way[2] / run; across = np.array([-e[1], e[0]]); across = across if across[1] > 0 else -across
     back, s = -9., np.linspace(SHADE[0][0], SHADE[-1][0], 900); n = len(s)
     k = np.hanning(61); edge = np.convolve(np.pad(np.interp(s, *np.array(SHADE).T), 30, mode="edge"), k / k.sum(), "valid") + .02 * fbm(s * 2.2, s * 0, octaves=5, seed=6); top = edge - fall * (back + 2.07)
-    m = bpy.data.meshes.new("shade"); m.from_pydata([(*(e * back + across * a), z) for a, z in zip(s, top)] + [(*(e * back + across * a), -2.) for a in s], [],
-                                                    [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)])
-    o = bpy.data.objects.new("shade", m); bpy.context.collection.objects.link(o)
-    for k in ("camera", "diffuse", "glossy", "transmission", "volume_scatter"): setattr(o, "visible_" + k, False)
+    unseen([(*(e * back + across * a), z) for a, z in zip(s, top)] + [(*(e * back + across * a), -2.) for a in s], [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)])
 def filters(p, lamp):
     """What a photographer would screw on the lens: graduated filters that quieten the left side, the top edge and the lower corners.
     Then the soft glow that damp air puts round a lamp, and the grain of film, about one level in 255, which keeps the soft tones from banding."""
@@ -258,10 +272,11 @@ def build(night):
     # Whatever is made with bpy.ops comes first: each such call makes Blender work through the whole scene, which takes time and memory once the land and the grass are in it.
     bpy.ops.mesh.primitive_plane_add(size=400, location=(0, 60, -.03)); bpy.context.object.data.materials.append(principled(p["ground"][0], rough=1, spec=0)); mist(p)  # the valley floor and the mist over it
     lamp = hut(p); camera(EYE, TARGET, LENS); filters(p, lamp); grade(*p["film"])
-    hills(far, night); land(LAND["x"], LAND["y"], LAND["z"], near, AT, TURN, {k: LAND[k] for k in ("hollow", "path", "rock")}); grass(p); LAND.clear()  # Blender has its own copy now
+    LAND["worn"] = worn_round() if night else LAND["z"]
+    hills(far, night); land(LAND["x"], LAND["y"], LAND["worn"], near, AT, TURN, {k: LAND[k] for k in ("hollow", "path", "rock")}); grass(p); LAND.clear()  # Blender has its own copy now
     # the open sky lights the shaded ground, but not the air: that would turn the mist grey
     c = bpy.data.collections.new("ground"); [c.objects.link(o) for o in bpy.context.scene.objects if o.name.split(".")[0] in ("land", "sward", "tussock", "hut") and o.type != 'EMPTY']
     sun(*p["fill"], 120).light_linking.receiver_collection = c; sun(*p["light"]); low, high, strength = p["sky"]; world(low, high, strength, p["air"], p["air"])
-    if not night: shade_hill(p["light"][0])
+    (shade_tuft if night else shade_hill)(p["light"][0])
 
 run(build)
