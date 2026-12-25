@@ -8,11 +8,11 @@ static class Wallpapers
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] static extern bool Set(uint a, uint b, string path, uint f);
     public static string Folder = Path.Combine(AppContext.BaseDirectory, "wallpapers");
-    public static readonly (string id, string name)[] All = [("stepwell", "Stepwell"), ("saltpans", "Salt pans"), ("jaali", "Jaali"), ("monsoon", "Monsoon glass"), ("hills", "Hills")];
+    public static readonly (string id, string name)[] All = [("ridge", "Ridge walk"), ("cliff", "Sea cliff"), ("lacquer", "Red lacquer"), ("felt", "Felt edge"), ("dune", "Clay dune"), ("paper", "Torn paper")];
     public static string File(string id, bool night) => Path.Combine(Folder, $"{id}-{(night ? "night" : "day")}.jpg");
     public static string Current => Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", null) as string ?? "";
     /// <summary>Also true for a picture that was set before Ledge was moved to another folder.</summary>
-    public static bool Ours(string path) => path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(Path.GetDirectoryName(path)) == "wallpapers" && All.Any(w => Path.GetFileName(path) == w.id + "-day.jpg" || Path.GetFileName(path) == w.id + "-night.jpg");
+    public static bool Ours(string path) => path.StartsWith(Folder, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(Path.GetDirectoryName(path)) == "wallpapers" && All.Select(w => w.id).Concat(["stepwell", "saltpans", "jaali", "monsoon", "hills"]).Any(w => Path.GetFileName(path) == w + "-day.jpg" || Path.GetFileName(path) == w + "-night.jpg"); // the five are the pictures of the first version
     public static bool Dark(DateTime t) => t.Hour is < 7 or >= 19;
 
     public static void Use(Settings s, string id, bool night)
@@ -135,13 +135,20 @@ static class Pickers
         }
         return g;
     }
+    /// <summary>One size out of an icon file. Read straight from the file, because Windows goes on showing the picture it saved of an older one.</summary>
+    public static ImageSource? Ico(string file, double size)
+    {
+        try { using var s = File.OpenRead(file); var f = BitmapDecoder.Create(s, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames.OrderBy(x => x.PixelWidth).ToList(); return f.FirstOrDefault(x => x.PixelWidth >= size) ?? f[^1]; }
+        catch (Exception e) { Log.Write("Icon: " + e.Message); return null; }
+    }
+    static readonly string[] Plain = ["rose", "coral", "saffron", "leaf", "teal", "indigo", "plum", "stone"];
     public static FrameworkElement Folders(Window owner)
     {
-        string? folder = null; var name = Ui.Text("No folder chosen", 14, Theme.Dim); var note = Ui.Text("", 13, Theme.Dim); note.TextWrapping = TextWrapping.Wrap; var g = new WrapPanel { Margin = new(-3), IsEnabled = false, Opacity = .45 };
+        string? folder = null; var name = Ui.Text("No folder chosen", 14, Theme.Dim); var note = Ui.Text("", 13, Theme.Dim); note.TextWrapping = TextWrapping.Wrap; var g = new StackPanel { Margin = new(-2), IsEnabled = false, Opacity = .45 }; WrapPanel marked = new(), plain = new(); g.Children.Add(marked); g.Children.Add(plain); var scale = VisualTreeHelper.GetDpi(owner).DpiScaleX;
         void Do(Action a, string done) { try { a(); note.Text = done; } catch (Exception e) { note.Text = e.Message; Log.Write("Folder look: " + e.Message); } }
-        foreach (var f in Directory.Exists(FolderLook.Icons) ? Directory.GetFiles(FolderLook.Icons, "*.ico").Order().ToArray() : [])
+        foreach (var f in Directory.Exists(FolderLook.Icons) ? Directory.GetFiles(FolderLook.Icons, "*.ico").OrderBy(f => Array.IndexOf(Plain, Path.GetFileNameWithoutExtension(f))).ThenBy(f => f).ToArray() : [])
         {
-            var im = new Image { Width = 44, Height = 44, Source = Native.Icon(f, 48) }; var n = Path.GetFileNameWithoutExtension(f); var b = Ui.Btn(im, () => { if (folder != null) Do(() => FolderLook.Apply(folder, f), "Done. Explorer can take a moment to show it."); }, pad: new(6), name: char.ToUpper(n[0]) + n[1..]); b.Margin = new(3); g.Children.Add(b);
+            var im = new Image { Width = 48, Height = 48, Source = Ico(f, 48 * scale) }; var n = Path.GetFileNameWithoutExtension(f); var b = Ui.Btn(im, () => { if (folder != null) Do(() => FolderLook.Apply(folder, f), "Done. Explorer can take a moment to show it."); }, pad: new(6), name: char.ToUpper(n[0]) + n[1..]); b.Margin = new(2); (Plain.Contains(n) ? plain : marked).Children.Add(b);
         }
         var pick = Ui.Btn("Choose a folder", () =>
         {

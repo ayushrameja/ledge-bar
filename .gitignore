@@ -7,3 +7,5 @@ shots/
 ledge.settings.json*
 ledge.log
 ledge.folders.json
+wallpapers/scenes/cache/
+__pycache__/

@@ -16,7 +16,7 @@ A light, single-bar replacement for the Windows 11 taskbar. The middle of the ba
 - **Quick controls** for Wi-Fi, Bluetooth, volume and monitor brightness.
 - **Memory and graphics readings** on NVIDIA, AMD and Intel, read from Windows itself.
 - **Colours from your wallpaper**, or one of three palettes, and four lettering styles.
-- **Ten 4K wallpapers**: five places, each by day and by night. They can swap by the clock.
+- **Twelve 4K wallpapers**: six scenes, each by day and by night. They can swap by the clock.
 - **Folder looks**: twenty folder icons you can put on any folder in File Explorer, and take off again.
 - **Gets out of the way** in full-screen games and videos, and removes its keyboard shortcuts while hidden.
 
@@ -24,13 +24,15 @@ A light, single-bar replacement for the Windows 11 taskbar. The middle of the ba
 
 ## Wallpapers
 
-A stepwell, salt pans, a jaali screen, the sea through monsoon glass, and folded hills. Every one is drawn by a short program (`wallpapers/draw.py`), with no photos and no AI-generated images.
+![Six wallpapers, each half day and half night](docs/wallpapers.jpg)
 
-![The ten wallpapers](docs/wallpapers.jpg)
+Ridge walk, Sea cliff, Red lacquer, Felt edge, Clay dune and Torn paper. Each scene is built in code and rendered in Blender, once in daylight and once at night. There are no photos in them and no image generator was used. The code is in `wallpapers/scenes`, and `wallpapers/draw.py` renders a picture again at any size.
 
 ## Folder icons
 
 ![Twenty folder icons](docs/icons.png)
+
+Twelve with a symbol and eight plain colours. They are rendered in Blender too, and the sizes from 16 to 48 pixels are drawn for that size instead of shrunk. `icons/draw.py` makes them again.
 
 Ledge sets these through the folder setting Windows already has for custom icons. It remembers what was there before, and leaves Windows and program folders alone.
 
@@ -85,6 +87,7 @@ dotnet build -c Release -o out
 .\out\t.exe          # sums, keys, sign-in codes, file list, readings, a pretend render server
 .\out\t.exe shots    # draws each state to a picture, into .\shots
 .\out\t.exe wall     # sets and puts back the real wallpaper, for a few seconds
+.\out\t.exe over out picture.jpg    # draws the bar over a picture, in the colours it takes from it
 ```
 
 ## Not tested yet

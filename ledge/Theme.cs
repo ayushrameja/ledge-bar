@@ -32,8 +32,11 @@ static class Theme
     }
     static Color C(string s) => (Color)ColorConverter.ConvertFromString(s);
 
+    /// <summary>Takes the colours from this picture instead of the one on the desktop. Only the picture tests set it.</summary>
+    public static string? Picture { get; set; }
     static string? WallpaperPath()
     {
+        if (Picture != null) return Picture;
         var a = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Desktop", "WallPaper", null) as string;
         if (File.Exists(a)) return a;
         var b = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");
