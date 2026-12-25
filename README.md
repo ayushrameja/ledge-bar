@@ -9,8 +9,8 @@ A light, single-bar replacement for the Windows 11 taskbar. The middle of the ba
 ## What it does
 
 - **One bar, top or bottom**, in three shapes: Swell, Islands and Flat.
-- **Search** with the Windows key: apps, files, settings pages, sums (`18% of 240`) and timers (`timer 10 min`).
-- **Alt+Tab** with live previews. Type to filter.
+- **Search** with the Windows key: apps, files, settings pages, sums (`1200 + 18%`) and timers (`timer 10 min`).
+- **Alt+Tab** with live previews. Type to filter, in any alphabet.
 - **Now playing**, with cover art and controls.
 - **Tray icons** from your other apps, in their own panel.
 - **Quick controls** for Wi-Fi, Bluetooth, volume and monitor brightness.
@@ -52,7 +52,7 @@ What made the difference: drawing without the graphics driver, keeping the file 
 
 - Nothing is injected into Explorer or any other program, and no system file is changed.
 - A small helper, `LedgeGuard.exe`, brings the Windows taskbar back if Ledge crashes or is ended in Task Manager, and Ledge replaces the helper if it goes missing.
-- Your own taskbar setting is written down before Ledge hides anything, so a crash doesn't lose it.
+- Your own taskbar setting is written down before Ledge hides anything, so a crash doesn't lose it. That note is in `.ledge` in your user folder and is removed when Ledge closes.
 - If the taskbar ever stays hidden, run `Ledge.exe restore`. It also ends a copy of Ledge that is stuck.
 - Ledge expects its edge of the screen to itself. Another dock on the same edge will clash with it.
 - Ledge uses a keyboard hook for the Windows key and Alt+Tab. It is removed while a full-screen app is in front, but no promise can be made about any game's anti-cheat.
@@ -84,11 +84,12 @@ cd ledge-tests
 dotnet build -c Release -o out
 .\out\t.exe          # sums, keys, sign-in codes, file list, readings, a pretend render server
 .\out\t.exe shots    # draws each state to a picture, into .\shots
+.\out\t.exe wall     # sets and puts back the real wallpaper, for a few seconds
 ```
 
 ## Not tested yet
 
-More than one monitor, display scaling other than 100%, sleep and resume, and games with anti-cheat.
+More than one monitor, display scaling other than 100%, sleep and resume, running as administrator, and games with anti-cheat.
 
 ## Layout
 

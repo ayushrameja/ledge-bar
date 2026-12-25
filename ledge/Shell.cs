@@ -7,7 +7,8 @@ static class WindowsTaskbar
 {
     /// <summary>These names exist only while a running Ledge, or a guard, holds them. They belong to one signed-in person.</summary>
     public const string One = @"Local\Ledge.One"; const string GuardName = @"Local\Ledge.Guard", BackName = @"Local\Ledge.Back";
-    static int original, beats;
+    static int original, beats; static bool told; // told: whether the guard knows how the taskbar was set
+   
     public static bool Hidden { get; private set; }
     /// <summary>Explorer's own taskbar, never the stand-in Ledge uses to receive tray icons.</summary>
     public static IntPtr Main
@@ -24,16 +25,17 @@ static class WindowsTaskbar
     static void Show(bool on) { var h = Main; if (h != 0) Native.ShowWindowAsync(h, on ? 8 : 0); }
 
     /// <summary>How the taskbar was set before Ledge hid it. On disk, so a crash or a power cut can't make Ledge's own change look like yours.
-    /// In your own app data and not beside the app, because that folder can be replaced while Ledge runs, or shared by two people.</summary>
+    /// In your own folder and not beside the app, because that place can be replaced while Ledge runs, or shared by two people.
+    /// Not in AppData, because Windows gives apps from the Store, and what they start, a private copy of that. The folder is there only while Ledge runs.</summary>
     static readonly string Note = Own();
-    static string Own() { try { var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "Ledge"); if (Path.IsPathRooted(d)) { Directory.CreateDirectory(d); return Path.Combine(d, "ledge.taskbar"); } } catch { } return Files.Of("ledge.taskbar"); }
+    static string Own() { try { var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify), ".ledge"); if (Path.IsPathRooted(d)) return Path.Combine(d, "ledge.taskbar"); } catch { } return Files.Of("ledge.taskbar"); }
     static int? Saved() { try { return int.TryParse(File.ReadAllText(Note), out var s) ? s : null; } catch { return null; } }
     public static void Hide()
     {
         if (!Hidden)
         {
-            original = Saved() ?? State(); try { File.WriteAllText(Note, original.ToString()); } catch (Exception e) { Log.Write("Taskbar note: " + e.Message); }
-            if (!Exists(GuardName)) StartGuard();
+            original = Saved() ?? State(); try { Directory.CreateDirectory(Path.GetDirectoryName(Note)!); File.WriteAllText(Note, original.ToString()); } catch (Exception e) { Log.Write("Taskbar note: " + e.Message); }
+            if (!told || !Exists(GuardName)) StartGuard();
         }
         else if (!Native.IsWindowVisible(Main)) return;
         SetState(1); Show(false); Hidden = true;
@@ -44,7 +46,7 @@ static class WindowsTaskbar
         var h = Main; if (Native.IsWindowVisible(h) && !Native.IsHungAppWindow(h)) { SetState(1); Show(false); }
     }
     public static void Restore() { if (!Hidden) return; Hidden = false; Restore(original); }
-    static void Restore(int state) { Show(true); SetState(state); try { File.Delete(Note); } catch { } }
+    static void Restore(int state) { Show(true); SetState(state); try { File.Delete(Note); if (Path.GetFileName(Path.GetDirectoryName(Note)) == ".ledge") Directory.Delete(Path.GetDirectoryName(Note)!); } catch { } }
 
     static bool Exists(string name) { if (!Mutex.TryOpenExisting(name, out var m)) return false; m.Dispose(); return true; }
     /// <summary>
@@ -53,6 +55,7 @@ static class WindowsTaskbar
     /// </summary>
     static void StartGuard(bool hiding = true)
     {
+        told = hiding;
         var exe = Path.Combine(AppContext.BaseDirectory, "LedgeGuard.exe"); if (!File.Exists(exe)) exe = Environment.ProcessPath!;
         var args = $"--guard {Environment.ProcessId}{(hiding ? " " + original : "")}"; Native.GetWindowThreadProcessId(Main, out var explorer);
         if (!Native.Tied || Environment.IsPrivilegedProcess || !Native.StartUnder(explorer, exe, args)) Spawn(exe, args); // under Explorer an administrator's guard would lose its rights
@@ -248,7 +251,11 @@ class Keys
             else if (vk is 0x25 or 0x26) Switcher?.Invoke("prev");
             else if (vk == 0x1B) { SwitcherOpen = false; Switcher?.Invoke("cancel"); }
             else if (vk == 8) Switcher?.Invoke("back");
-            else { var key = vk is >= 0x30 and <= 0x5A or 0x20 ? ((char)vk).ToString().ToLowerInvariant() : ""; var t = Typed(vk, scan); if (t == "") t = key; if (t != "") Switcher?.Invoke("+" + t + "\0" + key); }
+            else
+            {
+                var key = vk is >= 0x30 and <= 0x5A or 0x20 ? ((char)vk).ToString().ToLowerInvariant() : ""; var t = Typed(vk, scan); if (t == "") t = key; if (t != "") Switcher?.Invoke("+" + t + "\0" + key);
+            }
+            if (vk != 9 && Held(0x10)) Nudge(); // the same for capitals and arrows; after Typed, because the nudge comes through here too and changes scan
             return true;
         }
         // Ctrl+Alt+Tab keeps Windows' own list, which stays open without holding keys. So does a Windows list already showing, as over an administrator's window.

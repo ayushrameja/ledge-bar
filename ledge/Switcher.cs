@@ -28,7 +28,7 @@ class Switcher : Window
     }
     static (List<Win> list, int pick) Now(List<Win> l, IntPtr fg) => Order(l, Windows_.Listed(l, fg), h => (Native.GetWindowLongPtr(h, -20) & 8) != 0, Windows_.Used, h => Native.Front(h) == fg);
     /// <summary>By what was typed, or by the letters on the keys, so "chrome" is found with a Russian layout on too.</summary>
-    internal static bool Match(string name, List<(string text, string key)> t) { bool Has(string s) => name.Contains(s, StringComparison.CurrentCultureIgnoreCase); return Has(string.Concat(t.Select(x => x.text))) || t.All(x => x.key != "") && Has(string.Concat(t.Select(x => x.key))); }
+    internal static bool Match(string name, List<(string text, string key)> t) { bool Has(string s) => name.Contains(s, StringComparison.CurrentCultureIgnoreCase) || name.Contains(s, StringComparison.OrdinalIgnoreCase); /* language rules alone never match part of a Hindi syllable */ return Has(string.Concat(t.Select(x => x.text))) || t.All(x => x.key != "") && Has(string.Concat(t.Select(x => x.key))); }
     /// <summary>keys is false when a command opened it, so no key is being held.</summary>
     public void Do(string c, bool keys = true)
     {

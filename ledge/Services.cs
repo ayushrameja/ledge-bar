@@ -133,6 +133,7 @@ class Renders(Settings set)
     public async Task Poll()
     {
         if (busy || DateTime.UtcNow < next) return; busy = true;
+        if (DateTime.UtcNow - next > TimeSpan.FromMinutes(1)) heard = DateTime.UtcNow; // not asked for a while, as during a game, is not the same as no answer
         try
         {
             (var now, Waiting) = await Queue(); heard = DateTime.UtcNow; if (now == null) { Running = false; id = null; next = heard.AddSeconds(3); return; }
@@ -164,11 +165,13 @@ class Renders(Settings set)
         typical = 0; double lastEnd = 0, made = 0; var took = new List<double>();
         try
         {
-            using var j = JsonDocument.Parse(await http.GetStringAsync(set.RenderUrl + "/api/jobs?status=completed,in_progress&limit=20"));
+            string list; try { list = await http.GetStringAsync(set.RenderUrl + "/api/jobs?status=completed,failed,cancelled,in_progress&limit=50"); }
+            catch (HttpRequestException) { list = await http.GetStringAsync(set.RenderUrl + "/api/jobs?status=completed,in_progress&limit=20"); } // a ComfyUI that does not know "cancelled"
+            using var j = JsonDocument.Parse(list);
             foreach (var x in j.RootElement.GetProperty("jobs").EnumerateArray())
             {
                 double? N(string n) => x.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
-                if (x.GetProperty("status").GetString() == "completed" && N("execution_start_time") is { } a && N("execution_end_time") is { } b) { if (b - a > 30_000) took.Add((b - a) / 1000); lastEnd = Math.Max(lastEnd, b); }
+                if (N("execution_end_time") is { } b) { lastEnd = Math.Max(lastEnd, b); if (x.GetProperty("status").GetString() == "completed" && N("execution_start_time") is { } a && b - a > 30_000) took.Add((b - a) / 1000); }
                 if (wasIdle && x.GetProperty("id").GetString() == job && N("create_time") is { } c) made = c;
             }
             // The running job is newer than every finished one, so it comes first in the list. In a batch it really began when the one before it ended.
@@ -218,8 +221,10 @@ class LoginCodes
     static readonly Regex Word = new(@"\b(code|otp|passcode|verification|verify|one[- ]time|2fa|sign[- ]?in|log[- ]?in)\b", RegexOptions.IgnoreCase);
     static readonly Regex Num = new(@"(?<![\d.,$₹€£#/])(?<!\d-)(\d{3}[ -]\d{3}|\d{4,8})(?![\d.,/-]*\d)");
     public static string? Find(string t) => Word.IsMatch(t) && Num.Match(t) is { Success: true } m ? m.Value : null;
-    /// <summary>A text message's first line can be just the sender's number, so a line without letters counts only when it is nothing but a code.</summary>
-    internal static string? Pick(List<string> lines) => Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter)))) ?? Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter) || Num.Match(t.Trim()).Value == t.Trim())));
+    /// <summary>A text message's first line can be just the sender's number, so a line without letters counts only when it is nothing but a code, and first of all when the line above it speaks of one.</summary>
+    internal static string? Pick(List<string> lines) => lines.Where((t, i) => i > 0 && Only(t) && Word.IsMatch(lines[i - 1])).Select(t => Num.Match(t).Value).FirstOrDefault()
+        ?? Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter)))) ?? Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter) || Only(t))));
+    static bool Only(string t) => Num.Match(t) is { Success: true } m && !t.Contains('+') && !t.Remove(m.Index, m.Length).Any(char.IsLetterOrDigit);
     public static async Task<bool> Allow() { try { return await UserNotificationListener.Current.RequestAccessAsync() == UserNotificationListenerAccessStatus.Allowed; } catch (Exception e) { Log.Write("Notification access: " + e.Message); return false; } }
     public void Reset() { primed = stopped = false; Code = null; seen.Clear(); }
     public async Task Poll()
@@ -262,13 +267,15 @@ static class Sound
     public static bool Any => Use(_ => true, false);
     static T Use<T>(Func<IVol, T> f, T none)
     {
+        object? e = null, o = null; IDevice? d = null;
         try
         {
-            var e = (IEnum)new Enumerator(); if (e.GetDefault(0, 1, out var d) != 0) return none;
-            var iid = typeof(IVol).GUID; if (d.Activate(ref iid, 23, IntPtr.Zero, out var o) != 0) return none;
+            e = new Enumerator(); if (((IEnum)e).GetDefault(0, 1, out d) != 0) return none;
+            var iid = typeof(IVol).GUID; if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return none;
             return f((IVol)o);
         }
         catch (Exception x) { Log.Write("Volume: " + x.Message); return none; }
+        finally { foreach (var c in new[] { o, d, e }) if (c != null) Marshal.ReleaseComObject(c); } // asked every 2 seconds, so not left for the collector
     }
     public static double Level { get => Use(v => { v.Get(out var f); return (double)f * 100; }, 0); set => Use(v => v.Set((float)Math.Clamp(value / 100, 0, 1), IntPtr.Zero), 0); }
     /// <summary>The speaker symbol for how loud it is now, crossed out when nothing would be heard.</summary>
@@ -280,12 +287,18 @@ static class Sound
 /// <summary>Whether this PC is on Wi-Fi, on a cable or offline. Windows says when that changes, so nothing is asked in between.</summary>
 static class Net
 {
-    static string? sign;
-    static Net() { try { Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _ => sign = null; } catch (Exception e) { Log.Write("Network changes: " + e.Message); } }
-    public static string Sign => sign ??= Look();
+    static string? sign; static int turn, seen = -1; // a change that comes while looking is not lost
+    static Net() { try { Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _ => Interlocked.Increment(ref turn); } catch (Exception e) { Log.Write("Network changes: " + e.Message); } }
+    public static string Sign { get { int t = Volatile.Read(ref turn); if (sign == null || seen != t) { sign = Look(); seen = t; } return sign; } }
     static string Look()
     {
-        try { var p = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile(); return p == null ? "\uF384" : p.IsWlanConnectionProfile ? "\uE701" : p.IsWwanConnectionProfile ? "\uEC3B" : "\uE839"; }
+        try
+        {
+            var p = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
+            // A VPN is neither Wi-Fi nor cable, so show the real connection under it.
+            if (p?.NetworkAdapter?.IanaInterfaceType is not (null or 6 or 71 or 243 or 244)) p = Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles().Where(x => x.NetworkAdapter?.IanaInterfaceType is 6 or 71 or 243 or 244 && x.GetNetworkConnectivityLevel() != Windows.Networking.Connectivity.NetworkConnectivityLevel.None).MaxBy(x => x.GetNetworkConnectivityLevel()) ?? p;
+            return p == null ? "\uF384" : p.IsWlanConnectionProfile ? "\uE701" : p.IsWwanConnectionProfile ? "\uEC3B" : "\uE839";
+        }
         catch (Exception e) { Log.Write("Network: " + e.Message); return "\uE839"; }
     }
     public static string Name(string s) => s switch { "\uF384" => "Offline", "\uE701" => "Wi-Fi", "\uEC3B" => "Mobile network", _ => "Network cable" };

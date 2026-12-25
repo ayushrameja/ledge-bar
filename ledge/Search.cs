@@ -124,6 +124,7 @@ static class Search
     }
 
     /// <summary>Works out sums such as 18% of 240, 12*(3+4) or 2^10. Null when the text is not a sum.</summary>
+    static decimal Ok(decimal r, double d) => Math.Abs((double)r - d) <= Math.Abs(d) * 1e-12 ? r : throw new FormatException(); // too small for a decimal to hold
     public static decimal? Sum(string t)
     {
         // 1,5 is one and a half in much of the world, and 1.200 is twelve hundred there. Text that fits no reading gives no answer, never a wrong one.
@@ -141,29 +142,29 @@ static class Search
         t = Regex.Replace(t, @"(?<=\d)\s*x\s*(?=\d)", "*");
         if (!Regex.IsMatch(t, @"\d") || !Regex.IsMatch(t, @"^[\d\s.+\-*/^()%]+(of[\d\s.+\-*/^()%]+)?$") || !Regex.IsMatch(t.TrimStart('-', '+'), @"[+\-*/^%]")) return null;
         t = Regex.Replace(t.Replace("of", "*"), @"\s", ""); int i = 0;
-        bool Percent(int from) => Regex.IsMatch(t[from..i], @"^[\d.]+%$");
+        bool pct = false; // whether the part just read is only a percentage, such as -9%, (9% + 9%) or 18%/2
         decimal Atom()
         {
             if (i < t.Length && t[i] == '-') { i++; return -Pow(); }
             if (i < t.Length && t[i] == '+') { i++; return Pow(); }
-            decimal v;
+            decimal v; pct = false;
             if (i < t.Length && t[i] == '(') { i++; v = Add(); if (i >= t.Length || t[i++] != ')') throw new FormatException(); }
             else { int s = i; while (i < t.Length && (char.IsDigit(t[i]) || t[i] == '.')) i++; v = decimal.Parse(t[s..i], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture); }
-            while (i < t.Length && t[i] == '%') { i++; v /= 100; }
+            while (i < t.Length && t[i] == '%') { i++; v /= 100; pct = true; }
             return v;
         }
         decimal Pow()
         {
-            var v = Atom(); if (i >= t.Length || t[i] != '^') return v; i++; var e = Pow();
-            if (e != decimal.Truncate(e) || Math.Abs(e) > 999) return (decimal)Math.Pow((double)v, (double)e);
-            decimal p = 1; for (int n = 0; n < Math.Abs(e); n++) p *= v; return e < 0 ? 1 / p : p;
+            var v = Atom(); if (i >= t.Length || t[i] != '^') return v; i++; var e = Pow(); pct = false;
+            if (e != decimal.Truncate(e) || Math.Abs(e) > 999) { var d = Math.Pow((double)v, (double)e); return Ok((decimal)d, d); }
+            decimal p = 1; for (int n = 0; n < Math.Abs(e); n++) p *= v; return Ok(e < 0 ? 1 / p : p, Math.Pow((double)v, (double)e));
         }
-        decimal Mul() { var v = Pow(); while (i < t.Length && t[i] is '*' or '/') { var o = t[i++]; var b = Pow(); v = o == '*' ? v * b : v / b; } return v; }
+        decimal Mul() { var v = Pow(); while (i < t.Length && t[i] is '*' or '/') { bool a = pct; var o = t[i++]; var b = Pow(); v = o == '*' ? Ok(v * b, (double)v * (double)b) : Ok(v / b, (double)v / (double)b); pct = a && !pct && o == '/'; } return v; }
         decimal Add()
         {
-            int s = i; var v = Mul(); bool rate = Percent(s); // 9% + 9% is 18%, but 1200 + 18% adds 18% of 1200
-            while (i < t.Length && t[i] is '+' or '-') { var o = t[i++]; s = i; var b = Mul(); if (!rate && Percent(s)) b *= v; v = o == '+' ? v + b : v - b; }
-            return v;
+            var v = Mul(); bool rate = pct; // 9% + 9% is 18%, but 1200 + 18% adds 18% of 1200
+            while (i < t.Length && t[i] is '+' or '-') { var o = t[i++]; var b = Mul(); if (!rate && pct) b *= v; rate &= pct; v = o == '+' ? v + b : v - b; }
+            pct = rate; return v;
         }
         try { var r = Math.Round(Add(), 20); return i != t.Length || r != 0 && Math.Abs(r) < 1e-8m ? null : Math.Round(r, 10); } catch { return null; }
     }
