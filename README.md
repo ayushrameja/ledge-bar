@@ -51,10 +51,12 @@ What made the difference: drawing without the graphics driver, keeping the file 
 ## Safety
 
 - Nothing is injected into Explorer or any other program, and no system file is changed.
-- A small helper process brings the Windows taskbar back if Ledge stops unexpectedly.
-- If the taskbar ever stays hidden, run `Ledge.exe restore`.
+- A small helper, `LedgeGuard.exe`, brings the Windows taskbar back if Ledge crashes or is ended in Task Manager, and Ledge replaces the helper if it goes missing.
+- Your own taskbar setting is written down before Ledge hides anything, so a crash doesn't lose it.
+- If the taskbar ever stays hidden, run `Ledge.exe restore`. It also ends a copy of Ledge that is stuck.
+- Ledge expects its edge of the screen to itself. Another dock on the same edge will clash with it.
 - Ledge uses a keyboard hook for the Windows key and Alt+Tab. It is removed while a full-screen app is in front, but no promise can be made about any game's anti-cheat.
-- Settings and the log stay beside the app. Reading sign-in codes from notifications is off until you turn it on.
+- Settings and the log stay beside the app, or in `%LOCALAPPDATA%\Ledge` when that folder can't be written to. Reading sign-in codes from notifications is off until you turn it on.
 
 ## Build and run
 
@@ -70,6 +72,7 @@ Right-click the bar for settings, or to quit. These commands reach the running c
 
 ```
 Ledge.exe search | settings | controls | tray | close | quit
+Ledge.exe restore          # brings the Windows taskbar back, whatever state Ledge is in
 Ledge.exe edge top|bottom
 Ledge.exe shape swell|islands|flat
 ```
@@ -79,7 +82,7 @@ Ledge.exe shape swell|islands|flat
 ```powershell
 cd ledge-tests
 dotnet build -c Release -o out
-.\out\t.exe          # sums, sign-in codes, file list, readings, a pretend render server
+.\out\t.exe          # sums, keys, sign-in codes, file list, readings, a pretend render server
 .\out\t.exe shots    # draws each state to a picture, into .\shots
 ```
 

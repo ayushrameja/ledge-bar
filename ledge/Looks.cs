@@ -17,15 +17,38 @@ static class Wallpapers
     public static void Use(Settings s, string id, bool night)
     {
         var f = File(id, night); if (!System.IO.File.Exists(f)) { Log.Write("Wallpaper missing: " + f); return; }
-        var now = Current; if (now != "" && !Ours(now)) { s.OldWallpaper = now; s.Save(); }
+        var now = Current; if (!Ours(now)) Keep(s, now);
         Set(20, 0, f, 3);
     }
-    public static void PutBack(Settings s) { if (System.IO.File.Exists(s.OldWallpaper)) Set(20, 0, s.OldWallpaper, 3); }
+    /// <summary>A copy of your own picture. Its file may be long gone, and Windows' own copy is replaced as soon as Ledge sets one.</summary>
+    static string Kept => Directory.EnumerateFiles(Files.Folder, "ledge.wallpaper.*").FirstOrDefault() ?? "";
+    static void Keep(Settings s, string now)
+    {
+        try
+        {
+            var src = System.IO.File.Exists(now) ? now : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");
+            if (now != "" && !now.Equals(Kept, StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(src))
+            {
+                string ext; using (var r = System.IO.File.OpenRead(src)) ext = src == now ? Path.GetExtension(now) : r.ReadByte() == 0x89 ? ".png" : ".jpg";
+                foreach (var o in Directory.GetFiles(Files.Folder, "ledge.wallpaper.*")) System.IO.File.Delete(o);
+                System.IO.File.Copy(src, Files.Of("ledge.wallpaper" + ext), true);
+            }
+        }
+        catch (Exception e) { Log.Write("Wallpaper copy: " + e.Message); }
+        s.OldWallpaper = now == "" ? "none" : now; s.Save();
+    }
+    /// <summary>False when there is nothing to put back. "none" means a plain colour was showing.</summary>
+    public static bool PutBack(Settings s)
+    {
+        if (s.OldWallpaper == "none") return Set(20, 0, "", 3);
+        foreach (var f in new[] { s.OldWallpaper, Kept }) if (System.IO.File.Exists(f) && Set(20, 0, f, 3)) return true;
+        return false;
+    }
     /// <summary>Swaps day and night by the clock, and only while one of Ledge's own pictures is showing.</summary>
     public static void Follow(Settings s)
     {
         if (!s.DayNight) return; var now = Current; if (!Ours(now)) return;
-        var id = Path.GetFileNameWithoutExtension(now); if (id.LastIndexOf('-') is > 0 and var cut) id = id[..cut]; var want = File(id, Dark(DateTime.Now)); if (!want.Equals(now, StringComparison.OrdinalIgnoreCase)) Use(s, id, Dark(DateTime.Now));
+        var id = Path.GetFileNameWithoutExtension(now); if (id.LastIndexOf('-') is > 0 and var cut) id = id[..cut]; var want = File(id, Dark(DateTime.Now)); if (!want.Equals(now, StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(want)) Use(s, id, Dark(DateTime.Now));
     }
 }
 
@@ -36,7 +59,10 @@ static class FolderLook
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHGetSetFolderCustomSettings(ref Custom c, string path, uint rw);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string a, IntPtr b);
     internal static string Store = Files.Of("ledge.folders.json");
-    record Old(string? Icon, int Index);
+    /// <summary>Marks: whether the folder itself was read-only or a system folder. Windows marks every folder that has its own icon.</summary>
+    record Old(string? Icon, int Index, FileAttributes? Marks = null);
+    const FileAttributes Two = FileAttributes.ReadOnly | FileAttributes.System;
+    static bool Mine(string? icon) => icon != null && icon.StartsWith(Icons + "\\", StringComparison.OrdinalIgnoreCase);
     /// <summary>The icons folders had before. If this can't be read right now, the error goes up and nothing is changed, so no old icon is ever forgotten.</summary>
     static Dictionary<string, Old> Saved()
     {
@@ -45,7 +71,7 @@ static class FolderLook
     }
     static void Save(Dictionary<string, Old> d) => Files.Write(Store, JsonSerializer.Serialize(d));
 
-    public static readonly string Icons = Path.Combine(AppContext.BaseDirectory, "icons");
+    public static string Icons = Path.Combine(AppContext.BaseDirectory, "icons");
     public static string? Problem(string folder)
     {
         var f = Path.GetFullPath(folder).TrimEnd('\\'); var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
@@ -59,6 +85,8 @@ static class FolderLook
     }
     static void Write(string folder, string? icon, int index)
     {
+        // With this mark on desktop.ini, Windows writes nothing and says it did.
+        var ini = Path.Combine(folder, "desktop.ini"); if (File.Exists(ini) && File.GetAttributes(ini) is var x && x.HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(ini, x & ~FileAttributes.ReadOnly);
         var p = icon == null ? 0 : Marshal.StringToHGlobalUni(icon);
         try { var c = new Custom { size = Marshal.SizeOf<Custom>(), mask = 0x10, icon = p, iconLen = 0, index = index }; Marshal.ThrowExceptionForHR(SHGetSetFolderCustomSettings(ref c, folder, 2)); } finally { if (p != 0) Marshal.FreeHGlobal(p); }
         SHChangeNotify(0x1000, 5, folder, 0); SHChangeNotify(0x2000, 5, folder, 0); if (Path.GetDirectoryName(folder) is { } up) SHChangeNotify(0x1000, 5, up, 0);
@@ -66,11 +94,18 @@ static class FolderLook
     public static void Apply(string folder, string icon)
     {
         folder = Path.GetFullPath(folder); if (Problem(folder) is { } why) throw new InvalidOperationException(why);
-        var d = Saved(); if (!d.ContainsKey(folder)) { var (i, n) = Read(folder); d[folder] = new(i, n); Save(d); }
-        Write(folder, icon, 0);
+        // A folder that was renamed keeps its Ledge icon but not its old name in the list, so Ledge's own icon is never taken for the one before.
+        var d = Saved(); var (i, n) = Read(folder); if (!Mine(i)) d[folder] = new(i, n, new DirectoryInfo(folder).Attributes & Two); else if (!d.ContainsKey(folder)) d[folder] = new(null, 0); Save(d);
+        Write(folder, icon, 0); if (!icon.Equals(Read(folder).icon, StringComparison.OrdinalIgnoreCase)) throw new IOException("Windows did not accept the icon for this folder.");
     }
-    public static bool CanUndo(string folder) => Saved().ContainsKey(Path.GetFullPath(folder));
-    public static void Undo(string folder) { folder = Path.GetFullPath(folder); var d = Saved(); if (!d.TryGetValue(folder, out var o)) return; Write(folder, o.Icon, o.Index); d.Remove(folder); Save(d); }
+    public static bool CanUndo(string folder) => Saved().ContainsKey(Path.GetFullPath(folder)) || Mine(Read(Path.GetFullPath(folder)).icon);
+    public static void Undo(string folder)
+    {
+        folder = Path.GetFullPath(folder); var d = Saved(); if (!d.TryGetValue(folder, out var o)) { if (!Mine(Read(folder).icon)) return; o = new(null, 0); }
+        Write(folder, o.Icon, o.Index); var x = new DirectoryInfo(folder);
+        if (o.Marks is { } m) x.Attributes = x.Attributes & ~Two | m; else if (!File.Exists(Path.Combine(folder, "desktop.ini"))) x.Attributes &= ~FileAttributes.ReadOnly;
+        if (d.Remove(folder)) Save(d);
+    }
 }
 
 /// <summary>Two small pickers that live in the settings window.</summary>

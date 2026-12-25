@@ -38,7 +38,7 @@ static class App
     /// </summary>
     internal static bool CanGoOn(Exception e)
     {
-        if (DateTime.Now - since > TimeSpan.FromMinutes(1)) { since = DateTime.Now; errors = 0; }
+        if (DateTime.UtcNow - since > TimeSpan.FromMinutes(1)) { since = DateTime.UtcNow; errors = 0; }
         return e is not OutOfMemoryException && e.HResult != unchecked((int)0x88980406) && ++errors < 20;
     }
     /// <summary>The month grid counts days the Western way, so dates are written that way too. Thai years differ but its months and days match.</summary>

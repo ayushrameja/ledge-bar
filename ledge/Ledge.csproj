@@ -21,6 +21,8 @@
   </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+    <!-- Clears up after 4 MB of used-up memory instead of about 16. -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />
     <Using Include="System.Windows" />

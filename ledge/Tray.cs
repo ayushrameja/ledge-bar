@@ -24,6 +24,10 @@ class TrayHost
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint pid);
+    [DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint m, uint action, IntPtr s);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetPropW(IntPtr h, string n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetPropW(IntPtr h, string n, IntPtr v);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemovePropW(IntPtr h, string n);
 
     readonly List<TrayIcon> icons = new(); WndProc? proc; IntPtr hwnd;
     public event Action? CloseAsked;
@@ -36,12 +40,20 @@ class TrayHost
         var c = new WNDCLASSEX { size = Marshal.SizeOf<WNDCLASSEX>(), proc = proc, inst = inst, name = "Shell_TrayWnd" }; RegisterClassEx(ref c);
         hwnd = CreateWindowEx(0x88, "Shell_TrayWnd", "", 0x80000000, 0, 0, 0, 0, 0, 0, inst, 0);
         if (hwnd == 0) { Log.Write("Tray icons unavailable, error " + Marshal.GetLastWin32Error()); return; }
+        ChangeWindowMessageFilterEx(hwnd, 0x4A, 1, 0); ChangeWindowMessageFilterEx(hwnd, 0x111, 1, 0); // ordinary apps must still get through when Ledge runs as administrator
         StayFirst(); Native.StepAside = back => { if (back) SetWindowPos(hwnd, 1, 0, 0, 0, 0, 0x13); else StayFirst(); };
     }
     /// <summary>Sends the message Explorer sends after a restart: every app adds its tray icon again, and this time Ledge hears it. Call it when nothing will step aside.</summary>
     public void Ask() { if (hwnd != 0) SendNotifyMessage(0xFFFF, Native.RegisterWindowMessage("TaskbarCreated"), 0, 0); }
-    public void Stop() { if (hwnd == 0) return; Native.StepAside = null; DestroyWindow(hwnd); UnregisterClass("Shell_TrayWnd", Native.GetModuleHandle(null)); hwnd = 0; icons.Clear(); }
-    public void StayFirst() { if (hwnd != 0 && Native.FindWindow("Shell_TrayWnd", null) != hwnd) SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13); }
+    public void Stop() { if (hwnd == 0) return; Native.StepAside = null; RemovePropW(hwnd, Band); DestroyWindow(hwnd); UnregisterClass("Shell_TrayWnd", Native.GetModuleHandle(null)); hwnd = 0; icons.Clear(); }
+    const string Band = "TaskbandHWND";
+    public void StayFirst()
+    {
+        if (hwnd == 0) return;
+        // Apps reach Explorer's list of buttons (badges, progress) through this value on the window they take for the taskbar.
+        var band = GetPropW(WindowsTaskbar.Main, Band); if (band != 0 && GetPropW(hwnd, Band) != band) SetPropW(hwnd, Band, band);
+        if (Native.FindWindow("Shell_TrayWnd", null) != hwnd) SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13);
+    }
 
     IntPtr Proc(IntPtr h, uint m, IntPtr w, IntPtr l)
     {
@@ -101,7 +113,7 @@ class OwnIcon
     readonly HwndSource win; Data d; readonly uint created = Native.RegisterWindowMessage("TaskbarCreated"); readonly (string name, Action run)[] items;
     public OwnIcon(string name, params (string, Action)[] menu)
     {
-        items = menu; win = new HwndSource(new HwndSourceParameters("Ledge icon") { WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x80, Width = 0, Height = 0 }); win.AddHook(Hook);
+        items = menu; win = new HwndSource(new HwndSourceParameters("Ledge icon") { WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x88, Width = 0, Height = 0 }); win.AddHook(Hook);
         ExtractIconExW(Environment.ProcessPath!, 0, out _, out var small, 1); d = new() { size = Marshal.SizeOf<Data>(), h = win.Handle, id = 1, flags = 7, msg = 0x8001, icon = small, tip = name, info = "", title = "" }; Shell_NotifyIconW(0, ref d);
     }
     IntPtr Hook(IntPtr h, int m, IntPtr w, IntPtr l, ref bool handled)

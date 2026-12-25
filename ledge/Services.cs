@@ -12,7 +12,7 @@ namespace Ledge;
 /// <summary>What is playing, from any app that tells Windows.</summary>
 class Media
 {
-    GlobalSystemMediaTransportControlsSessionManager? mgr; string key = ""; bool busy;
+    GlobalSystemMediaTransportControlsSessionManager? mgr; string key = ""; bool busy; byte[]? cover; DateTime until;
     public string Title = "", Artist = ""; public bool Playing, Has; public ImageSource? Art;
     public TimeSpan Pos, Len;
     public async Task Poll()
@@ -30,11 +30,12 @@ class Media
             var p = await s.TryGetMediaPropertiesAsync();
             Has = !string.IsNullOrWhiteSpace(p?.Title); if (!Has) return;
             var k = p!.Title + "|" + p.Artist + "|" + (p.Thumbnail != null);
-            if (k == key) return;
-            key = k; Title = p.Title; Artist = p.Artist; Art = null;
+            if (k == key && DateTime.UtcNow > until) return;
+            if (k != key) { key = k; Title = p.Title; Artist = p.Artist; Art = null; cover = null; until = DateTime.UtcNow.AddSeconds(10); } // browsers send the title first and the cover a moment later
             if (p.Thumbnail != null)
             {
-                using var ras = await p.Thumbnail.OpenReadAsync(); using var st = ras.AsStreamForRead(); var ms = new MemoryStream(); await st.CopyToAsync(ms); ms.Position = 0;
+                using var ras = await p.Thumbnail.OpenReadAsync(); using var st = ras.AsStreamForRead(); var ms = new MemoryStream(); await st.CopyToAsync(ms);
+                var got = ms.ToArray(); if (cover != null && got.AsSpan().SequenceEqual(cover)) return; cover = got; ms.Position = 0;
                 var b = new BitmapImage(); b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.DecodePixelWidth = 160; b.StreamSource = ms; b.EndInit(); b.Freeze(); Art = b;
             }
         }
@@ -104,7 +105,7 @@ unsafe class Stats
         if (PdhCollectQueryData(query) == 0 && PdhGetFormattedCounterValue(counter, 0x400, 0, out var v) == 0) { VramUsed = v.Large / G; Known = true; misses = 0; }
         else if (++misses >= 5) // a new graphics driver gives the card a new number, so look for it again
         {
-            Known = false; if (DateTime.Now < again) return; again = DateTime.Now.AddSeconds(30);
+            Known = false; if (DateTime.UtcNow < again) return; again = DateTime.UtcNow.AddSeconds(30);
             if (query != 0) PdhCloseQuery(query); query = 0; var c = new Close { H = card }; if (card != 0) D3DKMTCloseAdapter(ref c); card = 0; tried = false; UseGpu(); Gpu = true; return;
         }
         var p = new Perf(); if (Ask(card, 62, ref p)) Temp = (p.Temperature + 5) / 10;
@@ -115,9 +116,9 @@ unsafe class Stats
 class Renders(Settings set)
 {
     static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(2) };
-    string? id; DateTime start; double typical; bool busy, old; DateTime next;
+    string? id; DateTime start; double typical; bool busy, old; DateTime next, heard = DateTime.UtcNow;
     public bool Running; public int Waiting;
-    public TimeSpan Elapsed => Running ? DateTime.Now - start : TimeSpan.Zero;
+    public TimeSpan Elapsed => Running ? DateTime.UtcNow - start : TimeSpan.Zero;
     /// <summary>0 to 97, or -1 when there are no past renders to compare with.</summary>
     public double Percent => typical <= 0 ? -1 : Math.Min(97, Elapsed.TotalSeconds / typical * 100);
     public string Left
@@ -131,14 +132,14 @@ class Renders(Settings set)
     }
     public async Task Poll()
     {
-        if (busy || DateTime.Now < next) return; busy = true;
+        if (busy || DateTime.UtcNow < next) return; busy = true;
         try
         {
-            (var now, Waiting) = await Queue(); if (now == null) { Running = false; id = null; next = DateTime.Now.AddSeconds(3); return; }
-            if (now != id) { bool wasIdle = id == null; id = now; start = DateTime.Now; await Begin(now, wasIdle); }
-            Running = true; next = DateTime.Now.AddSeconds(3);
+            (var now, Waiting) = await Queue(); heard = DateTime.UtcNow; if (now == null) { Running = false; id = null; next = heard.AddSeconds(3); return; }
+            if (now != id) { bool wasIdle = id == null; id = now; start = DateTime.UtcNow; await Begin(now, wasIdle); }
+            Running = true; next = DateTime.UtcNow.AddSeconds(3);
         }
-        catch { Running = false; id = null; Waiting = 0; next = DateTime.Now.AddSeconds(8); }
+        catch { Running = false; id = null; Waiting = 0; next = DateTime.UtcNow.AddSeconds(DateTime.UtcNow - heard < TimeSpan.FromMinutes(5) ? 8 : 60); } // most PCs have no ComfyUI, so ask less often after a while
         finally { busy = false; }
     }
     /// <summary>The running job and how many wait. The short job list is tried first, because /queue sends every waiting job's whole workflow along.</summary>
@@ -160,17 +161,18 @@ class Renders(Settings set)
     }
     async Task Begin(string? job, bool wasIdle)
     {
-        typical = 0; double lastEnd = 0; var took = new List<double>();
+        typical = 0; double lastEnd = 0, made = 0; var took = new List<double>();
         try
         {
-            using var j = JsonDocument.Parse(await http.GetStringAsync(set.RenderUrl + "/api/jobs?limit=20"));
+            using var j = JsonDocument.Parse(await http.GetStringAsync(set.RenderUrl + "/api/jobs?status=completed,in_progress&limit=20"));
             foreach (var x in j.RootElement.GetProperty("jobs").EnumerateArray())
             {
                 double? N(string n) => x.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
                 if (x.GetProperty("status").GetString() == "completed" && N("execution_start_time") is { } a && N("execution_end_time") is { } b) { if (b - a > 30_000) took.Add((b - a) / 1000); lastEnd = Math.Max(lastEnd, b); }
-                if (wasIdle && x.GetProperty("id").GetString() == job && N("create_time") is { } c)
-                { var t = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Max(c, lastEnd)).LocalDateTime; if (t < DateTime.Now && DateTime.Now - t < TimeSpan.FromHours(6)) start = t; }
+                if (wasIdle && x.GetProperty("id").GetString() == job && N("create_time") is { } c) made = c;
             }
+            // The running job is newer than every finished one, so it comes first in the list. In a batch it really began when the one before it ended.
+            if (made > 0) { var t = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Max(made, lastEnd)).UtcDateTime; if (t < DateTime.UtcNow && DateTime.UtcNow - t < TimeSpan.FromHours(6)) start = t; }
         }
         catch { }
         if (took.Count == 0) try
@@ -216,11 +218,13 @@ class LoginCodes
     static readonly Regex Word = new(@"\b(code|otp|passcode|verification|verify|one[- ]time|2fa|sign[- ]?in|log[- ]?in)\b", RegexOptions.IgnoreCase);
     static readonly Regex Num = new(@"(?<![\d.,$₹€£#/])(?<!\d-)(\d{3}[ -]\d{3}|\d{4,8})(?![\d.,/-]*\d)");
     public static string? Find(string t) => Word.IsMatch(t) && Num.Match(t) is { Success: true } m ? m.Value : null;
+    /// <summary>A text message's first line can be just the sender's number, so a line without letters counts only when it is nothing but a code.</summary>
+    internal static string? Pick(List<string> lines) => Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter)))) ?? Find(string.Join(" ", lines.Where(t => t.Any(char.IsLetter) || Num.Match(t.Trim()).Value == t.Trim())));
     public static async Task<bool> Allow() { try { return await UserNotificationListener.Current.RequestAccessAsync() == UserNotificationListenerAccessStatus.Allowed; } catch (Exception e) { Log.Write("Notification access: " + e.Message); return false; } }
     public void Reset() { primed = stopped = false; Code = null; seen.Clear(); }
     public async Task Poll()
     {
-        if (Code != null && DateTime.Now - At > TimeSpan.FromSeconds(60)) Code = null;
+        if (Code != null && DateTime.UtcNow - At > TimeSpan.FromSeconds(60)) Code = null;
         if (busy || stopped) return; busy = true;
         try
         {
@@ -230,7 +234,7 @@ class LoginCodes
             {
                 if (!seen.Add(n.Id) || !primed || DateTimeOffset.Now - n.CreationTime > TimeSpan.FromMinutes(2)) continue; // old ones wait in the list after a game
                 var b = n.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric); if (b == null) continue;
-                if (Find(string.Join(" ", b.GetTextElements().Select(t => t.Text))) is { } c) { Code = c; At = DateTime.Now; }
+                if (Pick(b.GetTextElements().Select(t => t.Text).ToList()) is { } c) { Code = c; At = DateTime.UtcNow; }
             }
             primed = true;
         }
@@ -254,6 +258,8 @@ static class Sound
         [PreserveSig] int ScDb(uint c, float v, IntPtr g); [PreserveSig] int Sc(uint c, float v, IntPtr g); [PreserveSig] int GcDb(uint c, out float v); [PreserveSig] int Gc(uint c, out float v);
         [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, IntPtr g); [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m);
     }
+    /// <summary>False with no speakers or headphones connected.</summary>
+    public static bool Any => Use(_ => true, false);
     static T Use<T>(Func<IVol, T> f, T none)
     {
         try
@@ -265,7 +271,24 @@ static class Sound
         catch (Exception x) { Log.Write("Volume: " + x.Message); return none; }
     }
     public static double Level { get => Use(v => { v.Get(out var f); return (double)f * 100; }, 0); set => Use(v => v.Set((float)Math.Clamp(value / 100, 0, 1), IntPtr.Zero), 0); }
+    /// <summary>The speaker symbol for how loud it is now, crossed out when nothing would be heard.</summary>
+    public static string Sign => Use(v => { v.GetMute(out var m); v.Get(out var f); return Sign_(m, f); }, "\uE74F");
+    internal static string Sign_(bool muted, float level) => muted ? "\uE74F" : level < .005f ? "\uE992" : level < .34f ? "\uE993" : level < .67f ? "\uE994" : "\uE995";
     public static bool Muted { get => Use(v => { v.GetMute(out var m); return m; }, false); set => Use(v => v.SetMute(value, IntPtr.Zero), 0); }
+}
+
+/// <summary>Whether this PC is on Wi-Fi, on a cable or offline. Windows says when that changes, so nothing is asked in between.</summary>
+static class Net
+{
+    static string? sign;
+    static Net() { try { Windows.Networking.Connectivity.NetworkInformation.NetworkStatusChanged += _ => sign = null; } catch (Exception e) { Log.Write("Network changes: " + e.Message); } }
+    public static string Sign => sign ??= Look();
+    static string Look()
+    {
+        try { var p = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile(); return p == null ? "\uF384" : p.IsWlanConnectionProfile ? "\uE701" : p.IsWwanConnectionProfile ? "\uEC3B" : "\uE839"; }
+        catch (Exception e) { Log.Write("Network: " + e.Message); return "\uE839"; }
+    }
+    public static string Name(string s) => s switch { "\uF384" => "Offline", "\uE701" => "Wi-Fi", "\uEC3B" => "Mobile network", _ => "Network cable" };
 }
 
 /// <summary>Monitor brightness over the display cable. Many monitors support it; some do not.</summary>

@@ -5,7 +5,7 @@ namespace Ledge;
 
 class SettingsWindow : Window
 {
-    readonly Settings s; readonly Bar bar; Action sync = () => { }; const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    readonly Settings s; readonly Bar bar; Action sync = () => { }; const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run", Approved = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     public SettingsWindow(Settings set, Bar b, Action quit)
     {
         s = set; bar = b; Title = "Ledge settings"; Width = 620; Height = 760; MinWidth = 520; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Theme.Bar; UseLayoutRounding = true; Icon = App.IconImage();
@@ -18,7 +18,7 @@ class SettingsWindow : Window
                 Pick("Lettering", Theme.Letterings.Keys.ToArray(), () => s.Lettering, v => s.Lettering = v),
                 Line("Bar height", null, HeightSlider())),
             Group("Wallpaper", Pickers.Wallpaper(s, () => sync()), Toggle("Day and night by the clock", "Night from 7 in the evening to 7 in the morning", () => s.DayNight, v => { s.DayNight = v; Wallpapers.Follow(s); }),
-                Line("Your own wallpaper", "The one you had before trying these", Ui.Btn("Put it back", () => Wallpapers.PutBack(s), Theme.Soft))),
+                Line("Your own wallpaper", "The one you had before trying these", Ui.Btn("Put it back", () => { if (!Wallpapers.PutBack(s)) MessageBox.Show(this, "There is no earlier wallpaper to put back.", "Ledge"); }, Theme.Soft))),
             Group("Folder looks", Pickers.Folders(this)),
             Group("In the bar",
                 Toggle("Graphics memory", null, () => s.ShowVram, v => s.ShowVram = v), Toggle("Memory", null, () => s.ShowRam, v => s.ShowRam = v), Toggle("Graphics card temperature", null, () => s.ShowTemp, v => s.ShowTemp = v), Toggle("Time on the right", null, () => s.ShowClock, v => s.ShowClock = v), Toggle("24-hour clock", null, () => s.Clock24, v => s.Clock24 = v)),
@@ -59,7 +59,9 @@ class SettingsWindow : Window
     }
     FrameworkElement Startup()
     {
-        using var k = Registry.CurrentUser.OpenSubKey(Run); var c = Switch("Start with Windows", k?.GetValue("Ledge") != null);
-        c.Click += (_, _) => { using var w = Registry.CurrentUser.CreateSubKey(Run); if (c.IsChecked == true) w.SetValue("Ledge", $"\"{Environment.ProcessPath}\""); else w.DeleteValue("Ledge", false); }; return Line("Start with Windows", null, c);
+        // Turned off in Task Manager, the entry stays and Windows keeps its own mark elsewhere. An odd first byte means off.
+        using var k = Registry.CurrentUser.OpenSubKey(Run); using var a = Registry.CurrentUser.OpenSubKey(Approved); bool off = a?.GetValue("Ledge") is byte[] { Length: > 0 } b && (b[0] & 1) == 1;
+        var c = Switch("Start with Windows", k?.GetValue("Ledge") != null && !off);
+        c.Click += (_, _) => { using var w = Registry.CurrentUser.CreateSubKey(Run); if (c.IsChecked == true) { w.SetValue("Ledge", $"\"{Environment.ProcessPath}\""); using var ap = Registry.CurrentUser.OpenSubKey(Approved, true); ap?.DeleteValue("Ledge", false); } else w.DeleteValue("Ledge", false); }; return Line("Start with Windows", null, c);
     }
 }

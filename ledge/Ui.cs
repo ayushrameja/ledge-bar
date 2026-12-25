@@ -107,7 +107,8 @@ class SwellShape : FrameworkElement
 class SwellWindow : Window
 {
     public readonly SwellShape Shape = new(); readonly Grid host = new() { ClipToBounds = true }; readonly ContentControl body = new() { Focusable = false };
-    double toW, toH; public double BoxW => toW; public double BoxH => toH;
+    /// <summary>How far from the screen edge the bar sits, when the Windows taskbar is there too.</summary>
+    public double Off; double toW, toH; public double BoxW => toW; public double BoxH => toH;
     public SwellWindow()
     {
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent; ShowInTaskbar = false; Topmost = true; ResizeMode = ResizeMode.NoResize; ShowActivated = false; UseLayoutRounding = true;
@@ -118,7 +119,7 @@ class SwellWindow : Window
     {
         Shape.Strip = s.Height; Shape.Top = s.Top; Shape.Island = s.Shape == BarShape.Islands; Shape.Gap = Shape.Island ? 8 : 0;
         host.VerticalAlignment = s.Top ? VerticalAlignment.Top : VerticalAlignment.Bottom; host.Margin = new(0, s.Top ? Shape.Gap : 0, 0, s.Top ? 0 : Shape.Gap);
-        Top = s.Top ? 0 : Ui.Screen(this).Height - Height; Shape.InvalidateVisual();
+        Top = s.Top ? Off : Ui.Screen(this).Height - Height - Off; Shape.InvalidateVisual();
     }
     public void Put(FrameworkElement? e, bool fade)
     {

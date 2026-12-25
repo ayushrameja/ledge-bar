@@ -11,7 +11,7 @@ static class AppIndex
     /// <summary>The same list Start shows, desktop and Store apps together. Read again when search opens, so new apps turn up.</summary>
     public static void Fresh()
     {
-        if (DateTime.Now - read < TimeSpan.FromMinutes(5) || Interlocked.Exchange(ref reading, 1) == 1) return;
+        if (DateTime.UtcNow - read < TimeSpan.FromMinutes(5) || Interlocked.Exchange(ref reading, 1) == 1) return;
         var t = new Thread(() =>
         {
             try
@@ -20,7 +20,7 @@ static class AppIndex
                 var shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!;
                 var l = new List<(string, string)>();
                 foreach (var i in (System.Collections.IEnumerable)Get(Get(shell, "NameSpace", BindingFlags.InvokeMethod, "shell:AppsFolder"), "Items", BindingFlags.InvokeMethod)) l.Add(((string)Get(i, "Name"), (string)Get(i, "Path")));
-                Apps = l; read = DateTime.Now;
+                Apps = l; read = DateTime.UtcNow;
             }
             catch (Exception e) { Log.Write("App list: " + e.Message); } finally { reading = 0; }
         }) { IsBackground = true };
@@ -33,10 +33,12 @@ record Hit(string Title, string Hint, Action Run, string? IconKey = null, string
 
 static class Search
 {
-    public static event Action<TimeSpan>? Timer; public static event Action? OpenSettings; public static event Action<string>? Panel;
+    public static event Action<TimeSpan>? Timer; public static event Action? OpenSettings, Cancelled; public static event Action<string>? Panel;
+    /// <summary>Whether the bar has something to show in a panel now, such as a song.</summary>
+    public static Func<string, bool> Offer = _ => true;
     static void Open(string s) { try { Process.Start(new ProcessStartInfo(s) { UseShellExecute = true }); } catch (Exception e) { Log.Write($"Could not open {s}: {e.Message}"); } }
 
-    static readonly (string, string, string)[] Panels = [("Quick controls", "controls", "\uE767"), ("Tray icons", "tray", "\uE70D"), ("Calendar", "clock", "\uE787"), ("Memory and graphics", "pc", "\uE950")];
+    static readonly (string, string, string)[] Panels = [("Quick controls", "controls", "\uE767"), ("Tray icons", "tray", "\uE70D"), ("Calendar", "clock", "\uE787"), ("Memory and graphics", "pc", "\uE950"), ("Music or song now playing", "music", "\uE8D6"), ("Timer that is running", "timer", "\uE916")];
     static readonly (string n, string u)[] Pages =
     {
         ("Display settings", "display"), ("Sound settings", "sound"), ("Bluetooth and devices", "bluetooth"), ("Wi-Fi settings", "network-wifi"), ("Network settings", "network"), ("Windows Update", "windowsupdate"),
@@ -49,15 +51,15 @@ static class Search
     {
         q = q.Trim(); var l = new List<Hit>();
         if (q.Length == 0) return AppIndex.Apps.Where(a => set.Pins.Contains(a.id)).Take(5).Select(App).ToList();
-        if (Sum(q) is { } n) { var s = n.ToString("#,0.########", CultureInfo.CurrentCulture); l.Add(new(s, "Copy answer", () => { try { Clipboard.SetText(n.ToString(CultureInfo.CurrentCulture)); } catch { } }, Glyph: "\uE8EF", Big: true, Back: true)); }
-        if (Regex.Match(q, @"^(timer|focus)\s+(\d{1,3})\s*(s|sec|seconds?|m|min|minutes?|h|hours?)?$", RegexOptions.IgnoreCase) is { Success: true } m && int.Parse(m.Groups[2].Value) is > 0 and var v)
+        if (Sum(q) is { } n) { string s = n.ToString("#,0.##########", CultureInfo.CurrentCulture), c = n.ToString("0.##########", CultureInfo.CurrentCulture); l.Add(new(s, "Copy answer", () => { try { Clipboard.SetText(c); } catch { } }, Glyph: "\uE8EF", Big: true, Back: true)); }
+        if (Regex.Match(q, @"^(timer|focus)\s+(\d{1,3})\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)?$", RegexOptions.IgnoreCase) is { Success: true } m && int.Parse(m.Groups[2].Value) is > 0 and var v)
         {
             var u = m.Groups[3].Value.ToLower(); var t = u.StartsWith('s') ? TimeSpan.FromSeconds(v) : u.StartsWith('h') ? TimeSpan.FromHours(v) : TimeSpan.FromMinutes(v);
             var word = u.StartsWith('s') ? "second" : u.StartsWith('h') ? "hour" : "minute"; l.Add(new($"Start a {v} {word} timer", "Enter", () => Timer?.Invoke(t), Glyph: "\uE916", Back: true));
         }
         l.AddRange(AppIndex.Apps.Select(a => (a, s: Score(a.name, q))).Where(x => x.s > 0).OrderByDescending(x => x.s).ThenBy(x => x.a.name.Length).Take(5).Select(x => App(x.a)));
         void Cmd(string name, string hint, Action run, string glyph, bool back = false) { if (q.Length > 1 && Score(name, q) > 0) l.Add(new(name, hint, run, Glyph: glyph, Back: back)); }
-        foreach (var (name, id, glyph) in Panels) Cmd(name, "In the bar", () => Panel?.Invoke(id), glyph, true);
+        foreach (var (name, id, glyph) in Panels) if (Offer(id)) Cmd(name, "In the bar", () => Panel?.Invoke(id), glyph, true);
         Cmd("Ledge settings", "Open", () => OpenSettings?.Invoke(), "\uE713");
         Cmd("Lock", "This PC", () => Native.LockWorkStation(), "\uE72E", true);
         Cmd("Sleep", "This PC", () => Native.SetSuspendState(false, false, false), "\uE708", true);
@@ -67,7 +69,7 @@ static class Search
         l.AddRange(Pages.Where(p => q.Length > 1 && Score(p.n, q) > 0).Take(3).Select(p => new Hit(p.n, "Settings", () => Open("ms-settings:" + p.u), Glyph: "\uE713")));
         return l;
     }
-    static void Ask(string text, string args) { if (MessageBox.Show(text, "Ledge", MessageBoxButton.OKCancel, MessageBoxImage.None, MessageBoxResult.Cancel) == MessageBoxResult.OK) Process.Start(new ProcessStartInfo("shutdown", args) { CreateNoWindow = true }); }
+    static void Ask(string text, string args) { if (MessageBox.Show(text, "Ledge", MessageBoxButton.OKCancel, MessageBoxImage.None, MessageBoxResult.Cancel) == MessageBoxResult.OK) Process.Start(new ProcessStartInfo("shutdown", args) { CreateNoWindow = true }); else Cancelled?.Invoke(); }
     public static Hit Web(string q) => new($"Search the web for “{q}”", "Browser", () => Open("https://www.google.com/search?q=" + Uri.EscapeDataString(q)), Glyph: "\uE774");
     static Hit App((string name, string id) a) => new(a.name, "App", () => Windows_.Launch(a.id), a.id);
 
@@ -83,12 +85,12 @@ static class Search
     /// <summary>Lists file names in the chosen folders, in the background and at most every ten minutes.</summary>
     static void ListOwn(Settings set)
     {
-        if (DateTime.Now - listed < TimeSpan.FromMinutes(10) || Interlocked.Exchange(ref listing, 1) == 1) return;
+        if (DateTime.UtcNow - listed < TimeSpan.FromMinutes(10) || Interlocked.Exchange(ref listing, 1) == 1) return;
         var t = new Thread(() =>
         {
             try { var l = new FileList(); foreach (var f in set.SearchFolders.ToArray()) l.Add(f); l.Done(); own = l; l = null; Memory.Tidy(); }
             catch (Exception e) { Log.Write("File list: " + e.Message); } // an error that leaves a thread like this one would end Ledge
-            finally { listed = DateTime.Now; listing = 0; }
+            finally { listed = DateTime.UtcNow; listing = 0; }
         }) { IsBackground = true, Priority = ThreadPriority.Lowest }; t.Start();
     }
     /// <summary>Call when search opens, so the list is ready by the time someone types.</summary>
@@ -122,29 +124,47 @@ static class Search
     }
 
     /// <summary>Works out sums such as 18% of 240, 12*(3+4) or 2^10. Null when the text is not a sum.</summary>
-    public static double? Sum(string t)
+    public static decimal? Sum(string t)
     {
-        // 1,5 is one and a half in much of the world, and 1.200 is twelve hundred there. Marks that fit neither reading give no answer, never a wrong one.
+        // 1,5 is one and a half in much of the world, and 1.200 is twelve hundred there. Text that fits no reading gives no answer, never a wrong one.
+        // Decimals and not doubles, so the answer copied is the answer shown.
         var f = CultureInfo.CurrentCulture.NumberFormat;
-        if (f.NumberDecimalSeparator == ",") { if (f.NumberGroupSeparator == ".") t = Regex.Replace(t, @"(?<![\d.,])[1-9]\d{0,2}(\.\d{3})+(?![\d.])", m => m.Value.Replace(".", "")); t = t.Replace(',', '.'); }
-        else t = Regex.Replace(t, @"(?<=\d),(?=\d{2,3}(\D|$))", "");
+        if (f.NumberDecimalSeparator == ",")
+        {
+            if (f.NumberGroupSeparator == "." || f.CurrencyGroupSeparator == ".") t = Regex.Replace(t, @"(?<![\d.,])[1-9]\d{0,2}(\.\d{3})+(?![\d.])", m => m.Value.Replace(".", ""));
+            else if (Regex.IsMatch(t, @"(?<![\d.,])[1-9]\d{0,2}\.\d{3}(?!\d)")) return null;
+            t = t.Replace(',', '.');
+        }
+        else if (f.NumberGroupSeparator == ",") t = Regex.Replace(t, @"(?<![\d.,])[1-9]\d{0,2}(,\d{2,3})*,\d{3}(?![\d,])", m => m.Value.Replace(",", ""));
         t = t.Replace('×', '*').Replace('÷', '/').Trim().TrimEnd('=').Trim();
+        if (Regex.IsMatch(t, @"[\d.]\s+(?!\d{3}(?!\d))[\d.]|\d{4}\s+\d|(?<![\d.])0x", RegexOptions.IgnoreCase)) return null;
         t = Regex.Replace(t, @"(?<=\d)\s*x\s*(?=\d)", "*");
-        if (!Regex.IsMatch(t, @"\d") || !Regex.IsMatch(t, @"^[\d\s.+\-*/^()%]+(of[\d\s.+\-*/^()%]+)?$") || !Regex.IsMatch(t.TrimStart('-'), @"[+\-*/^%]")) return null;
+        if (!Regex.IsMatch(t, @"\d") || !Regex.IsMatch(t, @"^[\d\s.+\-*/^()%]+(of[\d\s.+\-*/^()%]+)?$") || !Regex.IsMatch(t.TrimStart('-', '+'), @"[+\-*/^%]")) return null;
         t = Regex.Replace(t.Replace("of", "*"), @"\s", ""); int i = 0;
-        double Atom()
+        bool Percent(int from) => Regex.IsMatch(t[from..i], @"^[\d.]+%$");
+        decimal Atom()
         {
             if (i < t.Length && t[i] == '-') { i++; return -Pow(); }
             if (i < t.Length && t[i] == '+') { i++; return Pow(); }
-            double v;
+            decimal v;
             if (i < t.Length && t[i] == '(') { i++; v = Add(); if (i >= t.Length || t[i++] != ')') throw new FormatException(); }
-            else { int s = i; while (i < t.Length && (char.IsDigit(t[i]) || t[i] == '.')) i++; v = double.Parse(t[s..i], CultureInfo.InvariantCulture); }
+            else { int s = i; while (i < t.Length && (char.IsDigit(t[i]) || t[i] == '.')) i++; v = decimal.Parse(t[s..i], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture); }
             while (i < t.Length && t[i] == '%') { i++; v /= 100; }
             return v;
         }
-        double Pow() { var v = Atom(); if (i < t.Length && t[i] == '^') { i++; return Math.Pow(v, Pow()); } return v; }
-        double Mul() { var v = Pow(); while (i < t.Length && t[i] is '*' or '/') { var o = t[i++]; var b = Pow(); v = o == '*' ? v * b : v / b; } return v; }
-        double Add() { var v = Mul(); while (i < t.Length && t[i] is '+' or '-') { var o = t[i++]; var b = Mul(); v = o == '+' ? v + b : v - b; } return v; }
-        try { var r = Add(); return i == t.Length && double.IsFinite(r) ? Math.Round(r, 10) : null; } catch { return null; }
+        decimal Pow()
+        {
+            var v = Atom(); if (i >= t.Length || t[i] != '^') return v; i++; var e = Pow();
+            if (e != decimal.Truncate(e) || Math.Abs(e) > 999) return (decimal)Math.Pow((double)v, (double)e);
+            decimal p = 1; for (int n = 0; n < Math.Abs(e); n++) p *= v; return e < 0 ? 1 / p : p;
+        }
+        decimal Mul() { var v = Pow(); while (i < t.Length && t[i] is '*' or '/') { var o = t[i++]; var b = Pow(); v = o == '*' ? v * b : v / b; } return v; }
+        decimal Add()
+        {
+            int s = i; var v = Mul(); bool rate = Percent(s); // 9% + 9% is 18%, but 1200 + 18% adds 18% of 1200
+            while (i < t.Length && t[i] is '+' or '-') { var o = t[i++]; s = i; var b = Mul(); if (!rate && Percent(s)) b *= v; v = o == '+' ? v + b : v - b; }
+            return v;
+        }
+        try { var r = Math.Round(Add(), 20); return i != t.Length || r != 0 && Math.Abs(r) < 1e-8m ? null : Math.Round(r, 10); } catch { return null; }
     }
 }

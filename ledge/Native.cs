@@ -34,6 +34,15 @@ static class Native
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int ToUnicodeEx(uint vk, uint scan, byte[] state, [Out] char[] b, int n, uint f, IntPtr layout);
+    [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool r);
+    [DllImport("kernel32.dll")] static extern bool InitializeProcThreadAttributeList(IntPtr l, int n, int f, ref IntPtr size);
+    [DllImport("kernel32.dll")] static extern bool UpdateProcThreadAttribute(IntPtr l, uint f, IntPtr a, ref IntPtr v, IntPtr size, IntPtr p, IntPtr r);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool CreateProcessW(string? a, StringBuilder c, IntPtr p, IntPtr t, bool i, uint f, IntPtr e, string? d, ref START s, out MADE m);
+    [StructLayout(LayoutKind.Sequential)] struct START { public int cb; public IntPtr a, desk, title; public int x, y, cx, cy, xc, yc, fill, flags; public short show, n; public IntPtr r, i, o, e, attr; }
+    [StructLayout(LayoutKind.Sequential)] struct MADE { public IntPtr p, t; public int pid, tid; }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
@@ -106,6 +115,21 @@ static class Native
         try { int n = 300; var s = new StringBuilder(n); return GetApplicationUserModelId(p, ref n, s) == 0 ? s.ToString() : null; } finally { CloseHandle(p); }
     }
 
+    /// <summary>True when Windows would end this process together with whatever started it, as "dotnet run" arranges.</summary>
+    public static bool Tied => IsProcessInJob(-1, 0, out var j) && j;
+    /// <summary>Starts a program as if another process had started it, so it does not end together with this one.</summary>
+    public static bool StartUnder(uint pid, string exe, string args)
+    {
+        var parent = OpenProcess(0x80, false, pid); if (parent == 0) return false; IntPtr size = 0; InitializeProcThreadAttributeList(0, 1, 0, ref size); var list = Marshal.AllocHGlobal(size);
+        try
+        {
+            InitializeProcThreadAttributeList(list, 1, 0, ref size); if (!UpdateProcThreadAttribute(list, 0, 0x20000, ref parent, IntPtr.Size, 0, 0)) return false;
+            var s = new START { cb = Marshal.SizeOf<START>(), attr = list }; if (!CreateProcessW(null, new($"\"{exe}\" {args}"), 0, 0, false, 0x08080000, 0, null, ref s, out var m)) return false;
+            CloseHandle(m.p); CloseHandle(m.t); return true;
+        }
+        finally { Marshal.FreeHGlobal(list); CloseHandle(parent); }
+    }
+
     /// <summary>The app identity Windows itself uses to group a window on the taskbar, if it has one.</summary>
     public static string? AppId(IntPtr h)
     {
@@ -150,12 +174,18 @@ static class Native
     static void Ask(IntPtr h, int show, int command) { if (!ShowWindowAsync(h, show)) PostMessage(h, 0x112, command, 0); }
     public static void Minimise(IntPtr h) => Ask(h, 6, 0xF020);
     public static void CloseWindow(IntPtr h) { if (!PostMessage(h, 0x10, 0, 0)) PostMessage(h, 0x112, 0xF060, 0); }
+    /// <summary>A window with a dialog open is switched off, and the keyboard belongs to the dialog.</summary>
+    internal static IntPtr Front(IntPtr h) { if (IsWindowEnabled(h)) return h; var p = GetWindow(h, 6); return p != 0 && IsWindowVisible(p) ? p : h; }
     static int turn;
     public static void Focus(IntPtr h)
     {
         int mine = Interlocked.Increment(ref turn);
-        if (IsIconic(h)) Ask(h, 9, 0xF120);
-        Nudge();
+        if (IsIconic(h))
+        {
+            Ask(h, 9, 0xF120);
+            if (!IsWindowEnabled(h)) { Task.Run(async () => { for (int i = 0; i < 40 && (IsIconic(h) || Front(h) == h); i++) await Task.Delay(25); if (mine == Volatile.Read(ref turn) && !IsIconic(h)) Focus(h); }); return; } // its dialog comes back a moment after the window itself
+        }
+        h = Front(h); Nudge();
         if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
         // The stronger way shares the front app's input for a moment, which can wait on that app. So it runs beside the bar, not in it.
         Task.Run(() =>
