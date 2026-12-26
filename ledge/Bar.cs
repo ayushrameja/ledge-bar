@@ -29,7 +29,8 @@ class Bar
         swell.MouseWheel += (_, e) => { if (panel == "") Cycle(e.Delta < 0 ? 1 : -1); };
         side.Shape.KeepBarFree = true; swell.Title = side.Title = "Ledge"; swell.PreviewKeyDown += SwellKey; side.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { CloseSide(); e.Handled = true; } };
         tick.Tick += (_, _) => Tick(); watch.Tick += (_, _) => Watch();
-        Search.Timer += t => { timerEnd = DateTime.UtcNow + t; timerRang = false; chosen = null; Close(); }; Search.Panel += p => { if (p == "controls") OpenSide(); else if (p == "tray") OpenTray(); else Open(p); Enter(p is "controls" or "tray" ? side : swell); };
+        Search.Timer += t => { timerEnd = DateTime.UtcNow + t; timerRang = false; chosen = null; if (panel != "") Close(); else { CloseSide(); Refresh(); } }; // search has closed by now, so show the timer at once and not at the next tick
+        Search.Panel += p => { if (p == "controls") OpenSide(); else if (p == "tray") OpenTray(); else Open(p); Enter(p is "controls" or "tray" ? side : swell); };
         keys.WinTapped += () => strip.Dispatcher.BeginInvoke(() => { if (panel == "search") Close(); else OpenSearch(); });
         keys.Switcher += c => strip.Dispatcher.BeginInvoke(() => switcher.Do(c));
         switcher.Closed += () => keys.SwitcherOpen = false;
@@ -235,7 +236,7 @@ class Bar
     {
         if (hidden) return; CloseSide(); panel = p; live.Clear(); opened = DateTime.UtcNow;
         FrameworkElement e = p switch { "music" => MusicPanel(), "render" => RenderPanel(), "timer" => TimerPanel(), "pc" => PcPanel(), "search" => SearchPanel(), _ => ClockPanel() };
-        swell.Put(new Border { Width = 520, Padding = new(24, 22, 24, 20), Child = e }, true); Fit(); wasDown = true; watch.Start();
+        swell.Put(new Border { Width = 520, Padding = new(24, 22, 24, 20), Child = e }, true, true); Fit(); wasDown = true; watch.Start();
     }
     public void Close()
     {
@@ -297,7 +298,7 @@ class Bar
         var art = new ContentControl { Content = Art(76), Focusable = false }; var last = media.Title; var lastArt = media.Art; live.Add(() => { if (last != media.Title || lastArt != media.Art) { last = media.Title; lastArt = media.Art; art.Content = Art(76); } });
         var title = Live(() => media.Title, 19); title.MaxWidth = 236; var who = Live(() => media.Artist, 13, false, Theme.Dim); who.MaxWidth = 236; title.HorizontalAlignment = who.HorizontalAlignment = HorizontalAlignment.Left;
         var play = Ui.Glyph("\uE769"); play.Foreground = Theme.Bar; live.Add(() => play.Text = media.Playing ? "\uE769" : "\uE768"); play.Text = media.Playing ? "\uE769" : "\uE768";
-        var btns = Ui.Row(6, Ui.Btn(Ui.Glyph("\uE892"), () => media.Do("prev"), pad: new(11), name: "Previous"), Ui.Btn(play, () => media.Do("play"), Theme.Accent, pad: new(13), name: "Play or pause"), Ui.Btn(Ui.Glyph("\uE893"), () => media.Do("next"), pad: new(11), name: "Next")); btns.VerticalAlignment = VerticalAlignment.Center;
+        var btns = Ui.Row(6, Ui.Btn(Ui.Glyph("\uE892"), () => media.Do("prev"), pad: new(11), name: "Previous"), Ui.Btn(play, () => { media.Do("play"); foreach (var f in live) f(); }, Theme.Accent, pad: new(13), name: "Play or pause"), Ui.Btn(Ui.Glyph("\uE893"), () => media.Do("next"), pad: new(11), name: "Next")); btns.VerticalAlignment = VerticalAlignment.Center;
         return Ui.Col(14, Ui.Split(Ui.Row(14, art, Ui.Col(2, title, who)), btns), Bar_(() => media.Pos / media.Len), Ui.Split(Live(() => M(media.Pos), 13, true, Theme.Dim), Live(() => M(media.Len), 13, true, Theme.Dim)));
     }
     FrameworkElement Meter(Func<string> v, string cap) => Ui.Col(2, Live(v, 18), Ui.Text(cap, 13, Theme.Dim));
@@ -462,7 +463,7 @@ class Bar
         sideOpen = true; wasDown = true; bool isl = set.Shape == BarShape.Islands; double over = isl ? 0 : set.Height - 14;
         var wrap = new Border { Padding = new(0, set.Top ? over : 0, 0, set.Top ? 0 : over), Child = new Border { Width = 320, Padding = new(20), Child = content } };
         side.Place(set); SideTop();
-        side.Put(wrap, true); side.Grow(320, 1, false); FitSide(); watch.Start();
+        side.Put(wrap, true, true); side.Grow(320, isl ? 1 : set.Height, false); FitSide(); watch.Start();
     }
     /// <summary>Icons other apps keep in the notification area, with the same clicks as usual.</summary>
     public void OpenTray()

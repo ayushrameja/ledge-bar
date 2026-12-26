@@ -1,6 +1,6 @@
 # Ledge
 
-A light, single-bar replacement for the Windows 11 taskbar. The middle of the bar grows when something is happening: a song, a timer, a search, a render.
+A light, single-bar replacement for the Windows 11 taskbar. The middle of the bar shows what is happening now, such as a song, a timer or a render, and opens up when you click it.
 
 ![Calendar and timers growing out of the bar](docs/b-month.png)
 
@@ -44,7 +44,7 @@ Sitting idle, next to [YASB](https://github.com/amnweb/yasb) 2.1.0, a well-known
 |---|---|---|
 | Memory in Task Manager | 32 MB | 86 MB |
 | Private memory in total | 61 MB | 94 MB |
-| Memory with shared Windows files | 166 MB | 148 MB |
+| Memory with shared Windows files | 167 MB | 148 MB |
 | Processor | 0.2% of one core | 0.7% of one core |
 
 YASB is lower in the third row. Ledge runs as two programs, the bar and its safety helper, and files they share are counted twice there.

@@ -13,6 +13,18 @@ static class T {
    SystemParametersInfoW(20, 0, "", 3); Is(Wallpapers.Current, "", "plain colour"); Wallpapers.Use(s, id, false); Is(Wallpapers.PutBack(s), true, "put back"); Is(Wallpapers.Current, "", "the plain colour is back");
   } finally { SystemParametersInfoW(20, 0, own, 3); Clean(); File.Delete(f); Console.WriteLine("your wallpaper now: " + Wallpapers.Current); } }
  static void Main(string[] a) { if (a.Length > 0 && a[0] == "wall") Wall(); else if (a.Length > 0) { var t = new Thread(() => { Directory.CreateDirectory(a[0] == "over" ? a[1] : a[0]); if (a[0] == "over") Shots.Run(a[1], a[2..]); else Shots.Run(a[0]); }); t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(); } else Go().Wait(); }
+ /// <summary>An open panel keeps its lines still, the side panel never paints over the bar, and the pause button answers at once.</summary>
+ static void Panels() {
+  var now = DateTime.UtcNow; var m = new Media { Playing = true }; m.Expect(now); Is(m.Playing, false, "pause shows at once"); Is(m.Settle(true, now.AddSeconds(.5)), true, "a player that has not caught up is waited for"); Is(m.Playing, false, "and the button does not jump back");
+  Is(m.Settle(false, now.AddSeconds(1)), false, "the player caught up"); m.Settle(true, now.AddSeconds(1.2)); Is(m.Playing, true, "a later change by the player counts"); m.Expect(now); m.Settle(true, now.AddSeconds(3)); Is(m.Playing, true, "a player that ignores the button wins after two seconds");
+  Exception? wrong = null; var t = new Thread(() => { try {
+   var w = new SwellWindow { Width = 640, Height = 520 }; w.Place(new Settings { Top = true }); var text = new System.Windows.Controls.Border { Width = 200, Height = 100 }; w.Put(text, false, true); w.Grow(200, 300, false); var g = (System.Windows.FrameworkElement)w.Content;
+   double Y(double h) { w.Grow(200, h, false); g.Measure(new(640, 520)); g.Arrange(new(0, 0, 640, 520)); g.UpdateLayout(); return text.TranslatePoint(new(0, 0), g).Y; } Is((Y(300), Y(180), Y(100)), (0.0, 0.0, 0.0), "a shrinking panel keeps its first line in place");
+   w.Place(new Settings { Top = false }); Is((Y(300), Y(100)), (220.0, 420.0), "at the bottom of the screen it follows the panel edge"); w.Place(new Settings { Top = true });
+   w.Put(text, false); Is(Y(160), 30.0, "the small resting piece stays centred");
+   bool Draws(double h) { w.Shape.KeepBarFree = true; w.Shape.Strip = 48; w.Grow(200, h, false); w.Shape.InvalidateVisual(); g.Measure(new(640, 520)); g.Arrange(new(0, 0, 640, 520)); g.UpdateLayout(); var d = System.Windows.Media.VisualTreeHelper.GetDrawing(w.Shape); return d != null && !d.Bounds.IsEmpty; }
+   Is((Draws(1), Draws(30), Draws(48), Draws(120)), (false, false, false, true), "the side panel never paints over the bar while it opens");
+  } catch (Exception e) { wrong = e; } }); t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(); Is(wrong?.Message, null, "panels could be laid out"); }
  [DllImport("kernel32.dll")] static extern bool SetFileTime(Microsoft.Win32.SafeHandles.SafeFileHandle h, nint a, nint b, ref long w);
  /// <summary>Runs key presses through the real rules, with a pretend keyboard. Nothing is sent to Windows.</summary>
  static void KeysAndWindows() {
@@ -85,6 +97,7 @@ static class T {
   s.RenderUrl = "http://127.0.0.1:18188"; var v = new Renders(s); await v.Poll(); Is(v.Running, true, "render seen"); Is(v.Waiting, 2, "waiting"); Is(Math.Round(v.Percent / 5) * 5, 50.0, "percent near 50"); Console.WriteLine(v.Left); Is(asked.Contains("/queue"), false, "the heavy list is not asked for");
   oldServer = true; v = new Renders(s); await v.Poll(); Is((v.Running, v.Waiting), (true, 2), "an older ComfyUI still works");
   s.RenderUrl = "http://127.0.0.1:1"; v = new Renders(s); await v.Poll(); Is(v.Running, false, "server off");
+  Panels();
   await Taskbar();
   Console.WriteLine(bad == 0 ? "ALL PASSED" : bad + " FAILED"); }
 }

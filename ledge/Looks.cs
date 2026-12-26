@@ -58,7 +58,7 @@ static class FolderLook
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Custom { public int size; public uint mask; public IntPtr view, template; public uint c1; public IntPtr version, tip; public uint c2; public IntPtr clsid; public uint flags; public IntPtr icon; public uint iconLen; public int index; public IntPtr logo; public uint c3; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHGetSetFolderCustomSettings(ref Custom c, string path, uint rw);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string a, IntPtr b);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string a, string? b);
     internal static string Store = Files.Of("ledge.folders.json");
     /// <summary>Marks: whether the folder itself was read-only or a system folder. Windows marks every folder that has its own icon.</summary>
     record Old(string? Icon, int Index, FileAttributes? Marks = null, DateTime? Born = null);
@@ -97,7 +97,8 @@ static class FolderLook
         var ini = Path.Combine(folder, "desktop.ini"); if (File.Exists(ini) && File.GetAttributes(ini) is var x && x.HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(ini, x & ~FileAttributes.ReadOnly);
         var p = icon == null ? 0 : Marshal.StringToHGlobalUni(icon);
         try { var c = new Custom { size = Marshal.SizeOf<Custom>(), mask = 0x10, icon = p, iconLen = 0, index = index }; Marshal.ThrowExceptionForHR(SHGetSetFolderCustomSettings(ref c, folder, 2)); } finally { if (p != 0) Marshal.FreeHGlobal(p); }
-        SHChangeNotify(0x1000, 5, folder, 0); SHChangeNotify(0x2000, 5, folder, 0); if (Path.GetDirectoryName(folder) is { } up) SHChangeNotify(0x1000, 5, up, 0);
+        SHChangeNotify(0x1000, 5, folder, null); SHChangeNotify(0x2000, 5, folder, null); if (Path.GetDirectoryName(folder) is { } up) SHChangeNotify(0x1000, 5, up, null);
+        _ = Task.Delay(600).ContinueWith(_ => SHChangeNotify(0x20000, 5, folder, folder)); // "renamed" to its own name: only this makes an open Explorer window show a folder's first icon without a refresh, and not when it comes at the same moment
     }
     public static void Apply(string folder, string icon)
     {
@@ -153,7 +154,7 @@ static class Pickers
         var pick = Ui.Btn("Choose a folder", () =>
         {
             var d = new Microsoft.Win32.OpenFolderDialog { Title = "Choose a folder to change" }; if (d.ShowDialog(owner) != true) return; var why = FolderLook.Problem(d.FolderName);
-            note.Text = why ?? "Pick a look below."; folder = why == null ? d.FolderName : null; name.Text = why == null ? d.FolderName : "No folder chosen"; g.IsEnabled = why == null; g.Opacity = why == null ? 1 : .45;
+            note.Text = why ?? "Now pick a look."; folder = why == null ? d.FolderName : null; name.Text = why == null ? d.FolderName : "No folder chosen"; g.IsEnabled = why == null; g.Opacity = why == null ? 1 : .45;
         }, Theme.Soft);
         var back = Ui.Btn("Put the old icon back", () => { if (folder == null) note.Text = "Choose the folder first."; else { bool known = true; Do(() => { if (!FolderLook.CanUndo(folder)) throw new InvalidOperationException("Ledge has not changed this folder."); known = FolderLook.Undo(folder); }, "The old icon is back."); if (!known) note.Text = "Ledge’s icon is off. An icon this folder had before is not known."; } }, Theme.Soft);
         return Ui.Col(12, Ui.Row(8, pick, back), name, g, note);

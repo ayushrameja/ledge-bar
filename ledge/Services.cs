@@ -12,7 +12,7 @@ namespace Ledge;
 /// <summary>What is playing, from any app that tells Windows.</summary>
 class Media
 {
-    GlobalSystemMediaTransportControlsSessionManager? mgr; string key = ""; bool busy; byte[]? cover; DateTime until;
+    GlobalSystemMediaTransportControlsSessionManager? mgr; string key = ""; bool busy; byte[]? cover; DateTime until, hold; bool want;
     public string Title = "", Artist = ""; public bool Playing, Has; public ImageSource? Art;
     public TimeSpan Pos, Len;
     public async Task Poll()
@@ -23,15 +23,15 @@ class Media
             mgr ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             var s = mgr.GetCurrentSession();
             if (s == null) { Has = Playing = false; key = ""; return; }
-            Playing = s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            bool late = Settle(s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, DateTime.UtcNow);
             var t = s.GetTimelineProperties(); Len = t.EndTime - t.StartTime;
-            Pos = t.Position + (Playing && t.LastUpdatedTime.Year > 2000 ? DateTimeOffset.Now - t.LastUpdatedTime : TimeSpan.Zero);
+            if (!late) Pos = t.Position + (Playing && t.LastUpdatedTime.Year > 2000 ? DateTimeOffset.Now - t.LastUpdatedTime : TimeSpan.Zero);
             if (Pos > Len) Pos = Len;
             var p = await s.TryGetMediaPropertiesAsync();
             Has = !string.IsNullOrWhiteSpace(p?.Title); if (!Has) return;
             var k = p!.Title + "|" + p.Artist + "|" + (p.Thumbnail != null);
             if (k == key && DateTime.UtcNow > until) return;
-            if (k != key) { key = k; Title = p.Title; Artist = p.Artist; Art = null; cover = null; until = DateTime.UtcNow.AddSeconds(10); } // browsers send the title first and the cover a moment later
+            if (k != key) { key = k; hold = default; Title = p.Title; Artist = p.Artist; Art = null; cover = null; until = DateTime.UtcNow.AddSeconds(10); } // browsers send the title first and the cover a moment later
             if (p.Thumbnail != null)
             {
                 using var ras = await p.Thumbnail.OpenReadAsync(); using var st = ras.AsStreamForRead(); var ms = new MemoryStream(); await st.CopyToAsync(ms);
@@ -42,12 +42,16 @@ class Media
         catch (Exception e) { if (key != "error") Log.Write("Song info: " + e.Message); key = "error"; }
         finally { busy = false; }
     }
+    /// <summary>Takes over what the app reports, unless the button was just pressed and the app has not caught up. True while waiting for it.</summary>
+    public bool Settle(bool on, DateTime now) { if (now < hold && on != want) return true; hold = default; Playing = on; return false; }
+    /// <summary>Shows the new state at once. Browsers report it up to a second later.</summary>
+    public void Expect(DateTime now) { want = Playing = !Playing; hold = now.AddSeconds(2); }
     public async void Do(string what)
     {
         try
         {
             var s = mgr?.GetCurrentSession(); if (s == null) return;
-            if (what == "next") await s.TrySkipNextAsync(); else if (what == "prev") await s.TrySkipPreviousAsync(); else await s.TryTogglePlayPauseAsync();
+            if (what != "play") hold = default; if (what == "next") await s.TrySkipNextAsync(); else if (what == "prev") await s.TrySkipPreviousAsync(); else { Expect(DateTime.UtcNow); if (!await s.TryTogglePlayPauseAsync()) hold = default; }
             await Task.Delay(250); await Poll();
         }
         catch (Exception e) { Log.Write("Song control: " + e.Message); }

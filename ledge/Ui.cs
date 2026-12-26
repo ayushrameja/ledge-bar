@@ -85,7 +85,7 @@ class SwellShape : FrameworkElement
     public bool KeepBarFree;
     protected override void OnRender(DrawingContext dc)
     {
-        double w = ShapeW, h = ShapeH, cx = ActualWidth / 2, H = ActualHeight; if (w < 1 || h < 1) return;
+        double w = ShapeW, h = ShapeH, cx = ActualWidth / 2, H = ActualHeight; if (w < 1 || h < 1 || KeepBarFree && !Island && h <= Strip) return;
         if (Island) { var y0 = Top ? Gap : H - Gap - h; var rr = Math.Min(22, h / 2.6); dc.DrawRoundedRectangle(Theme.Bar, null, new(cx - w / 2, y0, w, h), rr, rr); return; }
         double rise = Math.Max(0, h - Strip), r = Math.Min(22, rise / 2), e = Math.Min(18, rise / 2), x0 = cx - w / 2, x1 = cx + w / 2;
         Point Q(double x, double up) => new(x, Top ? up : H - up); // "up" is the distance from the screen edge
@@ -115,16 +115,26 @@ class SwellWindow : Window
         var g = new Grid(); g.Children.Add(Shape); g.Children.Add(host); host.Children.Add(body); Content = g; host.HorizontalAlignment = HorizontalAlignment.Center;
         host.SetBinding(WidthProperty, new System.Windows.Data.Binding("ShapeW") { Source = Shape }); host.SetBinding(HeightProperty, new System.Windows.Data.Binding("ShapeH") { Source = Shape });
     }
+    int veil; // pictures still to be drawn before the window may be seen again
+    /// <summary>Out of sight until it is redrawn. Windows moves a window at once but its picture follows a little later, so the old picture would flash in the middle of the screen.</summary>
+    void Veil()
+    {
+        void Cloak(int on) => Native.DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 13, ref on, 4);
+        void Drawn(object? o, EventArgs e) { if (--veil > 0) return; CompositionTarget.Rendering -= Drawn; Cloak(0); }
+        bool waiting = veil > 0; veil = 4; Cloak(1); if (!waiting) CompositionTarget.Rendering += Drawn;
+    }
     public void Place(Settings s)
     {
+        if (IsVisible && Shape.Top != s.Top) Veil();
         Shape.Strip = s.Height; Shape.Top = s.Top; Shape.Island = s.Shape == BarShape.Islands; Shape.Gap = Shape.Island ? 8 : 0;
         host.VerticalAlignment = s.Top ? VerticalAlignment.Top : VerticalAlignment.Bottom; host.Margin = new(0, s.Top ? Shape.Gap : 0, 0, s.Top ? 0 : Shape.Gap);
         Top = s.Top ? Off : Ui.Screen(this).Height - Height - Off; Shape.InvalidateVisual();
     }
-    public void Put(FrameworkElement? e, bool fade)
+    /// <summary>An open panel holds on to the top of its shape, so its lines stay still while the shape grows or shrinks under them. The small resting piece is centred.</summary>
+    public void Put(FrameworkElement? e, bool fade, bool panel = false)
     {
         body.Content = e; if (e == null) return;
-        e.HorizontalAlignment = HorizontalAlignment.Center; e.VerticalAlignment = VerticalAlignment.Center;
+        e.HorizontalAlignment = HorizontalAlignment.Center; e.VerticalAlignment = panel ? VerticalAlignment.Top : VerticalAlignment.Center;
         if (fade) e.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
     }
     public Size Want() { if (body.Content is not FrameworkElement e) return default; e.UpdateLayout(); /* lets changes deep inside reach the top before measuring */ e.Measure(new(Width - 40, Height - 20)); return e.DesiredSize; }
